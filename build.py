@@ -82,7 +82,7 @@ def main():
         require_hash((ROOT/name).read_bytes(), digest, name)
     names = ['bin/karat-audio-profiles.dex', 'src/KaratAudioProfiles.java', 'src/karat-audio-profiles.sha256',
              'tools/build-karat-audio-profiles.py', 'src/karat-mode.js', 'src/karat-capabilities.js',
-             'bin/gazelle-hdmi-profiles.dex', 'src/GazelleHdmiProfiles.java', 'tools/build-gazelle-hdmi-profiles.sh', 'module.prop', 'service.sh', 'customize.sh', 'README.md', 'config.sh',
+             'bin/gazelle-hdmi-profiles.dex', 'src/GazelleHdmiProfiles.java', 'tools/build-gazelle-hdmi-profiles.sh', 'module.prop', 'service.sh', 'customize.sh', 'action.sh', 'README.md', 'config.sh',
              'verify-firmware.sh', 'src/native.c',
              'src/agent.js', 'src/karat.js', 'src/gazelle-mode.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'LICENSE', 'NOTICE.md', 'CHANGELOG.md', 'build.py', 'build-video.sh']
     names += [p.relative_to(ROOT).as_posix() for directory in ('firmware', 'licenses', 'third_party', 'scripts', 'video', 'src/fel', 'src/mvc3d')
@@ -90,7 +90,7 @@ def main():
     # Leftover HDR experiments must not enter the audio/FEL package.
     names = [name for name in names
              if not name.startswith(('src/video/', 'video/link/', 'video/sinks/', 'third_party/frida-java-bridge/'))
-             and name not in ('action.sh', 'uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh')]
+             and name not in ('uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh')]
     for required in ('video/fel/ps7702/dvfel.ko', 'video/fel/ps7713/dvfel.ko', 'video/fel/ps7714_5503/dvfel.ko', 'video/fel/ps7714_5506/dvfel.ko', 'video/fel/ps7714_5507/dvfel.ko', 'video/fel/ps7715/dvfel.ko', 'video/fel/ps7712/dvfel.ko', 'video/fel/ps7711/dvfel.ko', 'video/fel/ps7717/dvfel.ko', 'video/fel/ps7717_5746/dvfel.ko', 'video/fel/ps7718/dvfel.ko', 'video/mvc3d/ps7718/mvc3d.ko'):
         if not (ROOT/required).is_file():
             parser.error('Run build-video.sh first: missing '+required)

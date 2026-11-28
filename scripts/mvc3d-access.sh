@@ -28,6 +28,22 @@ mvc3d_policy_rules() {
     echo "allow appdomain $MVC3D_DECODER_TYPE chr_file { read write open getattr ioctl }"
 }
 
+# The SELinux rules for the next boots in $1/sepolicy.rule, which Magisk applies early in boot (from the
+# installer, and from the Action button when MVC 3D is switched on): the device's and, unless
+# ENABLE_MVC3D_APP_DECODER=0, the decoder input's. Those copy its stock type's character device rules from the
+# running policy; with none found they are left out and the loader applies them once the system has settled.
+mvc3d_boot_rules() {
+    t=
+    [ "$ENABLE_MVC3D_APP_DECODER" = 0 ] ||
+        t=$(ls -Z /dev/amstream_vbuf 2>/dev/null | sed -n 's/^[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+    mvc3d_policy_rules "$t" > "$1/sepolicy.rule" || return 1
+    stock=$(grep "^allow " "$1/sepolicy.rule" | grep -v "^allow appdomain " | grep -c .)
+    if [ -n "$t" ] && [ "$stock" -lt 1 ]; then
+        mvc3d_policy_rules > "$1/sepolicy.rule" || return 1
+        echo "MVC 3D: no stock rules found for the decoder input; the loader applies them after boot."
+    fi
+}
+
 # type: 0 if the running policy has it. Writing the context to selinuxfs checks it; chcon does not: root
 # may set a context the policy lacks, and the node is then "unlabeled" to everyone (seen 2026-11-26 on a
 # Magisk without a preinit partition, which does not apply sepolicy.rule).

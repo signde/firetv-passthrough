@@ -98,6 +98,29 @@ flock() { return 0; }
     def service(self, **env):
         return self.run_shell('. "$MODPATH/service.sh"', **env)
 
+    def test_update_keeps_settings(self):
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\n')
+        old = self.adb/'modules/firetv_passthrough'
+        old.mkdir(parents=True)
+        (old/'config.sh').write_text('ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.module/'config.sh').read_text(),
+                         'ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+
+    def test_action_switches_mvc3d_off(self):
+        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
+        (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
+        result = self.run_shell('. "$MODPATH/action.sh"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('now OFF', result.stdout)
+        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
+        self.assertFalse((self.module/'sepolicy.rule').exists())
+        result = self.run_shell('. "$MODPATH/action.sh"', TEST_DEVICE='karat')
+        self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
+        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)

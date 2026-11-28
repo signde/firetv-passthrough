@@ -51,8 +51,15 @@ assert b'ENABLE_HDR' not in files['config.sh']
 assert b'supervise.sh' not in files['video/service.sh']
 for name in files:
     assert not name.startswith(('src/video/', 'video/link/', 'video/sinks/', 'third_party/frida-java-bridge/')), name
-    assert name not in ('action.sh', 'uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh'), name
+    assert name not in ('uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh'), name
 print('PASS: audio/FEL package excludes the HDR controller and display-switching payloads')
+
+# The Action button only switches MVC 3D in config.sh: no display, HDMI or player control.
+action = files['action.sh']
+assert b'ENABLE_MVC3D' in action
+for forbidden in (b'supervise', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
+    assert forbidden not in action, forbidden
+print('PASS: the Action button only switches MVC 3D')
 
 assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]
 assert b"correctGazelleTruehd" not in files["runtime-karat.js"]
