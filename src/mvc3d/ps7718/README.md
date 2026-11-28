@@ -4,7 +4,7 @@ Out-of-tree kernel module that plays Blu-ray 3D (H.264 MVC) through the Cube's h
 (`amvdec_h264mvc`) and the legacy video layer, with HDMI 1.4 frame packing (1080p24/25/30, 720p60/50). A port
 of djnice's S905X4 module (vlc-fel-android `kernel/mvc3d/sc2`).
 
-`video/mvc3d-service.sh` loads it at boot (`ENABLE_MVC3D=1`); it stays loaded and idle - no probes on any HDMI,
+`video/mvc3d-service.sh` loads it at boot when enabled (`ENABLE_MVC3D=1`; off by default); it stays loaded and idle - no probes on any HDMI,
 video or decoder path - until a player starts a session on `/dev/mvc3dhw`, and is idle again when that
 session's file is closed. See `docs/MVC3D-INTERFACE.md`. 2D, HDR, Dolby Vision and FEL playback never run
 through it outside a 3D session.

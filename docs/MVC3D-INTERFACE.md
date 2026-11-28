@@ -1,9 +1,10 @@
 # MVC 3D player interface
 
-The module loads the MVC 3D helper (`mvc3d.ko`, PS7718.5826N so far) at boot after its firmware guards, and
-exposes `/dev/mvc3dhw` to Android apps the same way as `/dev/dvfel` (its own SELinux type, mode 0666). No
-package allowlist or player root grant is needed for the device. `ENABLE_MVC3D=0` in `config.sh` (and a reboot)
-leaves the helper out.
+MVC 3D is off by default. With `ENABLE_MVC3D=1` in `config.sh` (and a reboot) the module loads the MVC 3D
+helper (`mvc3d.ko`, PS7718.5826N so far) at boot after its firmware guards, and exposes `/dev/mvc3dhw` to Android
+apps the same way as `/dev/dvfel` (its own SELinux type, mode 0666). No package allowlist or player root grant is
+needed for the device. With `ENABLE_MVC3D=0` nothing of it runs: no loader, no SELinux rules, and the stock MVC
+decoder's permissions are left as they are.
 
 Loaded and idle, the helper is on no HDMI, video or decoder path: no probes are registered. Opening the device
 or reading its status does not start anything. A session belongs to the open file description that started it:
