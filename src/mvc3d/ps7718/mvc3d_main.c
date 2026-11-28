@@ -1794,7 +1794,13 @@ static void __exit sc2_exit(void)
 	if (h->started)
 		hw_stop(h);
 	mutex_unlock(&h->mlock);
+	/* (a route retry re-arms itself: cancelled after it ran; the route back now if no decoder) */
 	flush_delayed_work(&route_work);
+	cancel_delayed_work_sync(&route_work);
+	mutex_lock(&h->mlock);
+	if (!READ_ONCE(h->prov_reg))
+		route(h, false);
+	mutex_unlock(&h->mlock);
 	kthread_stop(h->thread);
 	if (h->prov_reg)
 		vf_unreg_provider(&h->prov);
