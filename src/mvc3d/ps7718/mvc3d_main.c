@@ -28,7 +28,9 @@
  */
 #include "mvc3d.h"
 
-#define MVC_PARAMS "/sys/module/amvdec_h264mvc/parameters/"
+#define MVC_MOD "amvdec_h264mvc"
+#define MVC_PARAMS "/sys/module/" MVC_MOD "/parameters/"
+#define SYS_FREERUN "class/video/freerun_mode"
 #define FP_PARAM "/sys/module/aml_media/parameters/framepacking_support"
 
 static void (*p_set_freerun_mode)(int mode);
@@ -329,11 +331,29 @@ static void read_default(struct sc2_dev *h)
  * "decoder.h264mvc" matches "default" by its prefix and the first map wins: "default" is off
  * meanwhile
  */
+/* (h->mlock held) the default map as it was before: 0, or -EIO (h->route_lost: retried) */
+static int default_back(struct sc2_dev *h)
+{
+	char id[32], chain[160];
+
+	strscpy(id, "default", sizeof(id));
+	strscpy(chain, h->default_chain, sizeof(chain));
+	if (vfm_map_add(id, chain) < 0) {
+		pr_err("cannot put vfm map default back (%s): decoders have no route\n", chain);
+		h->route_lost = true;
+		return -EIO;
+	}
+	if (h->route_lost)
+		pr_info("vfm map default back (%s)\n", chain);
+	h->route_lost = false;
+	return 0;
+}
+
 static int route(struct sc2_dev *h, bool on)
 {
 	char id[32], chain[160];
 
-	if (on == h->routed)
+	if (on == h->routed && !(!on && h->route_lost))
 		return 0;
 	if (on) {
 		read_default(h);
@@ -344,18 +364,17 @@ static int route(struct sc2_dev *h, bool on)
 		vfm_map_remove(id);
 		if (vfm_map_add(id, chain) < 0) {
 			pr_err("cannot add vfm map %s\n", id);
-			strscpy(id, "default", sizeof(id));
-			strscpy(chain, h->default_chain, sizeof(chain));
-			vfm_map_add(id, chain);
+			default_back(h);
 			return -EIO;
 		}
 	} else {
-		strscpy(id, HW_MAP_ID, sizeof(id));
-		vfm_map_remove(id);
-		strscpy(id, "default", sizeof(id));
-		strscpy(chain, h->default_chain, sizeof(chain));
-		if (vfm_map_add(id, chain) < 0)
-			pr_err("cannot restore vfm map default (%s)\n", chain);
+		if (h->routed) {
+			strscpy(id, HW_MAP_ID, sizeof(id));
+			vfm_map_remove(id);
+			h->routed = false;
+		}
+		if (default_back(h))
+			return -EIO;
 	}
 	h->routed = on;
 	pr_info("%s routed %s\n", HW_PROVIDER,
@@ -629,8 +648,16 @@ static int pull_thread(void *data)
 	struct sc2_dev *h = data;
 
 	while (!kthread_should_stop()) {
-		wait_event_interruptible_timeout(h->wq_thread, h->kick || kthread_should_stop(),
-						 msecs_to_jiffies(50));
+		/*
+		 * Idle (no session, no decoder): asleep until a start or a decoder kicks. In a session
+		 * the decoder's ready events kick too; the 50 ms wake-up only backs them up.
+		 */
+		if (READ_ONCE(h->started) || READ_ONCE(h->prov_reg))
+			wait_event_interruptible_timeout(h->wq_thread,
+							 h->kick || kthread_should_stop(),
+							 msecs_to_jiffies(50));
+		else
+			wait_event_interruptible(h->wq_thread, h->kick || kthread_should_stop());
 		h->kick = false;
 		for (;;) {
 			struct vframe_s *vf = NULL;
@@ -1118,6 +1145,10 @@ static const struct vframe_operations_s sc2_vf_ops = {
 /* receiver side (decoder events)                                     */
 /* ------------------------------------------------------------------ */
 
+static void route_off_fn(struct work_struct *w);
+static DECLARE_DELAYED_WORK(route_work, route_off_fn);
+static int route_tries;
+
 static int sc2_recv_event(int type, void *data, void *op_arg)
 {
 	struct sc2_dev *h = op_arg;
@@ -1151,6 +1182,11 @@ static int sc2_recv_event(int type, void *data, void *op_arg)
 		vf_unreg_provider(&h->prov);
 		mvc3d_pool_decoder_gone();
 		pr_info("decoder unregistered after %u pictures\n", h->seq);
+		/* no session: the route goes back now (the pool goes with the decoder, above) */
+		if (!READ_ONCE(h->started)) {
+			route_tries = 0;
+			mod_delayed_work(system_wq, &route_work, 0);
+		}
 		wake_up_interruptible(&h->wq_client);
 		break;
 	case VFRAME_EVENT_PROVIDER_LIGHT_UNREG:
@@ -1187,57 +1223,101 @@ static const struct vframe_receiver_op_s sc2_recv_ops = {
 /* ------------------------------------------------------------------ */
 
 /*
- * A client gone before its decoder (killed: this file closes before its amstream): the decoder's
- * end comes through our route only, so the route stays a moment for it - without it the
- * "registered" decoder stayed for ever and every later start was refused (11-06). A decoder still
- * there after that is forgotten.
+ * The route back to default once no decoder uses it. A client gone before its decoder (killed:
+ * this file closes before its amstream) leaves the decoder running a moment: its end comes through
+ * our route only (without it the "registered" decoder stayed for ever, 11-06), and until then it
+ * may still write into the low DMA pool. So the route and the pool stay until the decoder
+ * unregisters - in its stop, after the hardware is stopped - however long that takes; a start
+ * meanwhile gets -EBUSY. Its unregistration schedules this again. A route that cannot be put back
+ * is retried.
  */
 static void route_off_fn(struct work_struct *w)
 {
 	struct sc2_dev *h = mvc3d_dev;
-	unsigned long flags;
-	bool stale;
 
 	mutex_lock(&h->mlock);
-	if (!h->started) {
-		spin_lock_irqsave(&h->lock, flags);
-		stale = h->prov_reg;
-		h->prov_reg = false;
-		if (stale)
-			forget_all_locked(h);
-		spin_unlock_irqrestore(&h->lock, flags);
-		if (stale) {
-			pr_warn("a decoder without a client: forgotten\n");
-			vf_unreg_provider(&h->prov);
-			mvc3d_pool_decoder_gone();
-		}
-		route(h, false);
-	}
+	/* (started: a new session has the route) */
+	if (!h->started && READ_ONCE(h->prov_reg))
+		pr_warn("the decoder still runs after its client left: its buffers and route stay until it stops\n");
+	else if (!h->started && route(h, false) && ++route_tries < 5)
+		schedule_delayed_work(&route_work, HZ);
 	mutex_unlock(&h->mlock);
 }
-static DECLARE_DELAYED_WORK(route_work, route_off_fn);
+
+/* (h->mlock held) at a start, before changing them: what a session changes besides the display */
+static void session_save(struct sc2_dev *h)
+{
+	if (mvc3d_kparam(MVC_MOD, "view_mode", NULL, h->was_view_mode, sizeof(h->was_view_mode)))
+		h->was_view_mode[0] = 0;
+	if (mvc3d_kparam(MVC_MOD, "drop_thread_hold", NULL, h->was_drop_hold,
+			 sizeof(h->was_drop_hold)))
+		h->was_drop_hold[0] = 0;
+	if (mvc3d_kparam("aml_media", "framepacking_support", NULL, h->was_fps, sizeof(h->was_fps)))
+		h->was_fps[0] = 0;
+	if (mvc3d_sys_read(SYS_FREERUN, h->was_freerun, sizeof(h->was_freerun)))
+		h->was_freerun[0] = 0;
+	h->was_3d_type = mvc3d_fp_3d_type_get();
+	pr_info("before the session: view_mode %s drop_thread_hold %s framepacking_support %s freerun %s 3D type %#x\n",
+		h->was_view_mode, h->was_drop_hold, h->was_fps, h->was_freerun, h->was_3d_type);
+}
+
+/* a module parameter back: as saved, else dflt (NULL: left); 1 if it could not be written */
+static int param_back(const char *mod, const char *name, const char *was, const char *dflt)
+{
+	const char *v = was[0] ? was : dflt;
+
+	if (!v)
+		return 0;
+	if (mvc3d_kparam(mod, name, v, NULL, 0)) {
+		pr_err("cannot put %s.%s back to %s\n", mod, name, v);
+		return 1;
+	}
+	return 0;
+}
+
+/* (h->mlock held) at a stop: session_save()'s values back; the count of those that could not be */
+static int session_restore(struct sc2_dev *h, bool fp)
+{
+	int bad = 0, fr = 0;
+
+	if (h->was_freerun[0] && kstrtoint(h->was_freerun, 0, &fr))
+		fr = 0;
+	set_freerun_mode(fr);
+	bad += param_back(MVC_MOD, "view_mode", h->was_view_mode, "3");
+	bad += param_back(MVC_MOD, "drop_thread_hold", h->was_drop_hold, NULL);
+	if (fp) {
+		bad += param_back("aml_media", "framepacking_support", h->was_fps, "0");
+		if (mvc3d_fp_3d_type(h->was_3d_type >= 0 ? h->was_3d_type : 0)) {
+			pr_err("cannot put the 3D type back to %#x\n", h->was_3d_type);
+			bad++;
+		}
+		mvc3d_fp_arm(false);
+	}
+	return bad;
+}
 
 static void hw_stop(struct sc2_dev *h)
 {
 	unsigned long flags;
 	bool decoder, fp = h->fp;
+	int bad;
 
 	spin_lock_irqsave(&h->lock, flags);
 	h->started = false;
 	drop_all_locked(h, false);
 	decoder = h->prov_reg;
 	spin_unlock_irqrestore(&h->lock, flags);
-	if (decoder)
+	/* the route goes back when the decoder unregisters (checked in 1 s), or now */
+	route_tries = 0;
+	if (decoder) {
 		schedule_delayed_work(&route_work, HZ);
-	else
-		route(h, false);
-	set_freerun_mode(0);
-	mvc3d_sysfs_write(MVC_PARAMS "view_mode", "3");
-	if (fp) {
-		mvc3d_sysfs_write(FP_PARAM, "0");
-		mvc3d_fp_3d_type(0);
-		mvc3d_fp_arm(false);
+		bad = 0;
+	} else {
+		bad = !!route(h, false);
+		if (bad)
+			schedule_delayed_work(&route_work, HZ);
 	}
+	bad += session_restore(h, fp);
 	h->fp = false;
 	pr_info("stop (in %llu, shown %llu, late drops %llu, client drops %llu)\n", h->pics_in,
 		h->shown, h->dropped_late, h->dropped_client);
@@ -1247,9 +1327,12 @@ static void hw_stop(struct sc2_dev *h)
 		diag_summary();
 	/* the display as before the session (its 2D mode set still goes through the hooks) */
 	if (h->display) {
-		mvc3d_display_give_back();
+		bad += mvc3d_display_give_back();
 		h->display = false;
 	}
+	h->restore_errors = bad;
+	if (bad)
+		pr_err("stop: %d setting(s) not put back (see above)\n", bad);
 	/* idle again: the UI no longer stretched, this session's hooks off */
 	if (fp) {
 		mvc3d_ui3d_want(false);
@@ -1314,6 +1397,7 @@ static long ioc_start(struct sc2_dev *h, void __user *p)
 		goto fail_display;
 	}
 	h->fp = fp;
+	session_save(h);
 	mvc3d_sysfs_write(MVC_PARAMS "view_mode", h->fp ? "3" : "0");
 	mvc3d_sysfs_write(MVC_PARAMS "drop_thread_hold", "0");
 	if (h->fp) {
@@ -1592,10 +1676,12 @@ static int stats_show(struct seq_file *m, void *v)
 	for (i = 0; i < NSLOT; i++)
 		st[i] = "-RCQSXD"[h->slots[i].state];
 	st[i] = 0;
-	seq_printf(m, "mvc3d %s: client %s, %s, decoder %s, route %s\n", MVC3D_MODULE_VERSION,
-		   h->owner ? "yes" : "no",
+	seq_printf(m, "mvc3d %s: client %s, %s, decoder %s, route %s, last stop: %d not put back\n",
+		   MVC3D_MODULE_VERSION, h->owner ? "yes" : "no",
 		   h->started ? (h->fp ? "frame packed" : "2D") : "stopped",
-		   h->prov_reg ? "registered" : "none", h->routed ? "here" : "default");
+		   h->prov_reg ? "registered" : "none",
+		   h->routed ? "here" : h->route_lost ? "LOST (default map not back)" : "default",
+		   h->restore_errors);
 	seq_printf(
 		m,
 		"slots %s (Ready Client Queued Shown X-retired D-done, waiting for older), ready %d, queued %d, vsync %u us, lead %llu us\n",

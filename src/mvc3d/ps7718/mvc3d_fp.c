@@ -1218,7 +1218,7 @@ int mvc3d_fp_3d_type(u32 type)
 }
 
 /* amvideo's 3D type now ("process type 0x%x,trans fmt %u."), or -1 */
-static int fp_3d_type_get(void)
+int mvc3d_fp_3d_type_get(void)
 {
 	char v[64];
 	unsigned int t;
@@ -1235,7 +1235,7 @@ static int fp_3d_type_get(void)
 static u64 fp_3d_reasserts;
 static void fp_3d_type_keep(void)
 {
-	int t = fp_3d_type_get();
+	int t = mvc3d_fp_3d_type_get();
 
 	if (t < 0 || (t & 0xff) == (MODE_3D_ENABLE | MODE_3D_FA))
 		return;

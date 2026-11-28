@@ -117,7 +117,7 @@
 #include <linux/amlogic/media/vout/vinfo.h>
 #include <linux/amlogic/media/vout/hdmi_tx21/hdmi_tx_module.h>
 
-#define MVC3D_MODULE_VERSION "2026.11.26.23-gazelle"
+#define MVC3D_MODULE_VERSION "2026.11.28.24-gazelle"
 
 #ifndef MODE_3D_ENABLE
 #define MODE_3D_ENABLE 0x00000001
@@ -168,6 +168,15 @@ struct sc2_dev {
 	u64 pics_in, shown, dropped_late, dropped_client, released, put_back, stale_put;
 	u64 late_us_sum, late_cnt;
 	s64 late_max_us;
+
+	/*
+	 * What a session changes besides the display (mvc3d_sys.c saves the display's): the value before
+	 * it, put back at its stop ("": not read, the fixed value of earlier versions is written)
+	 */
+	char was_view_mode[8], was_drop_hold[8], was_fps[8], was_freerun[8];
+	int was_3d_type; /* -1: not read */
+	int restore_errors; /* the last stop: what could not be put back (stats) */
+	bool route_lost; /* the default vfm map could not be put back: retried */
 };
 
 /* mvc3d_main.c */
@@ -186,6 +195,7 @@ int mvc3d_fp_hooks(bool on);
 void mvc3d_fp_exit(void);
 void mvc3d_fp_arm(bool on);
 int mvc3d_fp_3d_type(u32 type);
+int mvc3d_fp_3d_type_get(void);
 void mvc3d_fp_conv_vf(struct vframe_s *vf);
 void mvc3d_fp_session_start(void);
 void mvc3d_fp_summary(void);
@@ -196,7 +206,7 @@ bool mvc3d_own_display(void);
 int mvc3d_sys_read(const char *path, char *buf, size_t size);
 int mvc3d_sys_write(const char *path, const char *val);
 int mvc3d_display_take(void);
-void mvc3d_display_give_back(void);
+int mvc3d_display_give_back(void);
 
 /* mvc3d_ui.c */
 void mvc3d_ui3d_hooks(bool on, int base_h, int out_h);

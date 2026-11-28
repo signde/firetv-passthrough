@@ -135,7 +135,8 @@ int mvc3d_sys_write(const char *path, const char *val)
 /* the display as it was before the session */
 static struct {
 	bool taken;
-	char mode[32], attr[32], vgo[8], fps[8], dve[8], osd[3][8];
+	char mode[32], attr[32], vgo[8], dis[8], fps[8], dve[8], osd[3][8];
+	int osd_on[3]; /* the plane's enable (osd_status), -1: not read */
 } disp;
 
 static DEFINE_MUTEX(disp_lock);
@@ -156,14 +157,30 @@ static void osd_get(int i, char *v, size_t vsz)
 	v[n] = 0;
 }
 
-static void osd_set(int i, const char *debug, const char *blank)
+/* the plane's enable from its osd_status ("osd[0] enable: 1"), -1 if not read */
+static int osd_on_get(int i)
+{
+	char path[48], raw[64], *e;
+	int on;
+
+	snprintf(path, sizeof(path), "class/graphics/fb%d/osd_status", i);
+	if (sys_attr(path, NULL, raw, sizeof(raw)) < 0)
+		return -1;
+	e = strstr(raw, "enable:");
+	if (!e || kstrtoint(strim(e + 7), 0, &on))
+		return -1;
+	return !!on;
+}
+
+static int osd_set(int i, const char *debug, const char *blank)
 {
 	char path[48];
 
 	snprintf(path, sizeof(path), "class/graphics/fb%d/osd_display_debug", i);
-	sys_attr(path, debug, NULL, 0);
+	if (sys_attr(path, debug, NULL, 0) < 0)
+		return -EIO;
 	snprintf(path, sizeof(path), "class/graphics/fb%d/blank", i);
-	sys_attr(path, blank, NULL, 0);
+	return sys_attr(path, blank, NULL, 0) < 0 ? -EIO : 0;
 }
 
 /*
@@ -183,33 +200,41 @@ static void mode_change_via(const char *from, const char *to)
 	msleep(2000);
 }
 
-/* (disp_lock held) everything back as it was */
-static void display_restore(void)
+/*
+ * (disp_lock held) everything back as it was: the count of settings that could not be put back. A
+ * plane is shown again only if it was on before (osd_status; not read: shown, as before).
+ */
+static int display_restore(void)
 {
 	char v[32];
-	int i;
+	int i, bad = 0;
 
 	for (i = 0; i < 3; i++)
-		osd_set(i, disp.osd[i], "0");
+		bad += !!osd_set(i, disp.osd[i], disp.osd_on[i] == 0 ? "1" : "0");
 	if (disp.vgo[0])
-		mvc3d_sys_write(SYS_VGO, disp.vgo);
-	mvc3d_sys_write(SYS_DISABLE, "0");
+		bad += !!mvc3d_sys_write(SYS_VGO, disp.vgo);
+	bad += !!mvc3d_sys_write(SYS_DISABLE, disp.dis[0] ? disp.dis : "0");
 	/* the next mode set is 2D */
 	mvc3d_fp_arm(false);
 	msleep(1000);
 	mode_change_via(FP_MODE, disp.mode);
-	mvc3d_sys_write(SYS_MODE, disp.mode);
+	bad += !!mvc3d_sys_write(SYS_MODE, disp.mode);
 	msleep(2000);
 	if (disp.attr[0] && !mvc3d_sys_read(SYS_ATTR, v, sizeof(v)) && strcmp(v, disp.attr))
-		mvc3d_sys_write(SYS_ATTR, disp.attr);
+		bad += !!mvc3d_sys_write(SYS_ATTR, disp.attr);
 	if (disp.fps[0])
-		mvc3d_kparam("aml_media", "framepacking_support", disp.fps, NULL, 0);
+		bad += !!mvc3d_kparam("aml_media", "framepacking_support", disp.fps, NULL, 0);
 	if (disp.dve[0] && !mvc3d_kparam("aml_media", "dolby_vision_enable", NULL, v, sizeof(v)) &&
 	    strcmp(v, disp.dve))
-		mvc3d_kparam("aml_media", "dolby_vision_enable", disp.dve, NULL, 0);
+		bad += !!mvc3d_kparam("aml_media", "dolby_vision_enable", disp.dve, NULL, 0);
 	disp.taken = false;
 	mvc3d_sys_read(SYS_MODE, v, sizeof(v));
-	pr_info("display back: mode %s\n", v);
+	if (strcmp(v, disp.mode)) {
+		pr_err("display back: mode %s, not %s\n", v, disp.mode);
+		bad++;
+	}
+	pr_info("display back: mode %s%s\n", v, bad ? " (not everything put back)" : "");
+	return bad;
 }
 
 /*
@@ -229,13 +254,17 @@ int mvc3d_display_take(void)
 	}
 	mvc3d_sys_read(SYS_ATTR, disp.attr, sizeof(disp.attr));
 	mvc3d_sys_read(SYS_VGO, disp.vgo, sizeof(disp.vgo));
+	if (mvc3d_sys_read(SYS_DISABLE, disp.dis, sizeof(disp.dis)))
+		disp.dis[0] = 0;
 	mvc3d_kparam("aml_media", "framepacking_support", NULL, disp.fps, sizeof(disp.fps));
 	mvc3d_kparam("aml_media", "dolby_vision_enable", NULL, disp.dve, sizeof(disp.dve));
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 3; i++) {
 		osd_get(i, disp.osd[i], sizeof(disp.osd[i]));
-	pr_info("display before: mode %s attr %s video_global_output %s framepacking_support %s dolby_vision_enable %s osd %s %s %s\n",
-		disp.mode, disp.attr, disp.vgo, disp.fps, disp.dve, disp.osd[0], disp.osd[1],
-		disp.osd[2]);
+		disp.osd_on[i] = osd_on_get(i);
+	}
+	pr_info("display before: mode %s attr %s video_global_output %s disable_video %s framepacking_support %s dolby_vision_enable %s osd %s %s %s (on %d %d %d)\n",
+		disp.mode, disp.attr, disp.vgo, disp.dis, disp.fps, disp.dve, disp.osd[0],
+		disp.osd[1], disp.osd[2], disp.osd_on[0], disp.osd_on[1], disp.osd_on[2]);
 	disp.taken = true;
 	/* before arming: the intermediate mode is 2D */
 	mode_change_via(disp.mode, FP_MODE);
@@ -276,11 +305,17 @@ out:
 	return r;
 }
 
-/* (process context) the display as it was before mvc3d_display_take() */
-void mvc3d_display_give_back(void)
+/*
+ * (process context) the display as it was before mvc3d_display_take(): the count of settings that
+ * could not be put back
+ */
+int mvc3d_display_give_back(void)
 {
+	int bad = 0;
+
 	mutex_lock(&disp_lock);
 	if (disp.taken)
-		display_restore();
+		bad = display_restore();
 	mutex_unlock(&disp_lock);
+	return bad;
 }
