@@ -3,7 +3,9 @@
 MVC 3D is off by default: the module's Action button in the Magisk app switches it on or off (it sets
 `ENABLE_MVC3D` in `config.sh`; updates keep it). Switched on (and after a reboot) the module loads the MVC 3D
 helper (`mvc3d.ko`, PS7718.5826N so far) at boot after its firmware guards, and exposes `/dev/mvc3dhw` to Android
-apps the same way as `/dev/dvfel` (its own SELinux type, mode 0666). No package allowlist or player root grant is
+apps the same way as `/dev/dvfel` (its own SELinux type, mode 0666). Its SELinux rules come from
+`sepolicy.rule`; where Magisk does not apply that file (no preinit partition, as on Fire TV Cubes),
+`post-fs-data.sh` applies it before system_server starts. No package allowlist or player root grant is
 needed for the device. With `ENABLE_MVC3D=0` nothing of it runs: no loader, no SELinux rules, and the stock MVC
 decoder's permissions are left as they are.
 

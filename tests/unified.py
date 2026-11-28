@@ -121,6 +121,19 @@ flock() { return 0; }
         self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
 
+    def test_post_fs_data_does_nothing_with_mvc3d_off(self):
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\n')
+        (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
+        stub = self.base/'stub'
+        stub.mkdir()
+        (stub/'magiskpolicy').write_text('#!/bin/sh\ntouch "$MODPATH/policy-called"\n')
+        (stub/'magiskpolicy').chmod(0o755)
+        result = self.run_shell('. "$MODPATH/post-fs-data.sh"', PATH=f'{stub}:{os.environ["PATH"]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.module/'policy-called').exists())
+        self.assertFalse((self.module/'video/mvc3d-policy.txt').exists())
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)

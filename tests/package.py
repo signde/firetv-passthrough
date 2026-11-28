@@ -61,6 +61,13 @@ for forbidden in (b'supervise', b'display/mode', b'amhdmitx', b'am start', b'set
     assert forbidden not in action, forbidden
 print('PASS: the Action button only switches MVC 3D')
 
+# post-fs-data only applies the MVC 3D rules early, with MVC 3D on
+early = files['post-fs-data.sh']
+assert b'ENABLE_MVC3D' in early and b'sepolicy.rule' in early
+for forbidden in (b'insmod', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
+    assert forbidden not in early, forbidden
+print('PASS: post-fs-data only applies the MVC 3D SELinux rules')
+
 assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]
 assert b"correctGazelleTruehd" not in files["runtime-karat.js"]
 

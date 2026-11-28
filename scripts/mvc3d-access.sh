@@ -9,6 +9,8 @@
 # policy without the types (a Magisk that does not apply sepolicy.rule), and only once the system has settled.
 . "$OWNER/scripts/live-policy.sh"
 MVC3D_DECODER_TYPE=firetv_mvc3d_decoder_device
+# the decoder input's type and mode before this boot's change (tmpfs: stock again after a reboot)
+MVC3D_DECODER_WAS=/dev/firetv_mvc3d_decoder.was
 
 # the rules for /dev/mvc3dhw and for the decoder input (its stock type, arg 1: that type's character device
 # rules, copied from the running policy, and app access)
@@ -104,9 +106,23 @@ provision_mvc3d_decoder_access() {
         how="applied live"
     fi
     mode=$(stat -c %a "$n") || return 1
+    [ -f "$MVC3D_DECODER_WAS" ] || echo "$t $mode" > "$MVC3D_DECODER_WAS"
     case "$mode" in
         *6) ;;
         *) chmod o+rw "$n" || return 1 ;;
     esac
     echo "decoder input $n: type $t -> $new ($how), mode $mode -> $(stat -c %a "$n")"
+}
+
+# MVC 3D switched off without a reboot (the Action button, the helper unloaded): the decoder input's type
+# and mode back as they were before this boot's change. The SELinux rules stay loaded, unused, until the
+# reboot.
+unprovision_mvc3d_decoder_access() {
+    n=/dev/amstream_vbuf
+    [ -f "$MVC3D_DECODER_WAS" ] || return 0
+    read -r t mode < "$MVC3D_DECODER_WAS" || return 1
+    chcon "u:object_r:$t:s0" "$n" || return 1
+    chmod "$mode" "$n" || return 1
+    rm -f "$MVC3D_DECODER_WAS"
+    echo "decoder input $n: back to type $t, mode $mode"
 }

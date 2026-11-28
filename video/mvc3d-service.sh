@@ -28,6 +28,8 @@ if [ -d /sys/module/mvc3d ]; then
 fi
 # Kernel symbol, layout and instruction guards are checked by the helper at load; nothing is hooked
 # until a session starts.
+# a node left by an earlier unload (its minor may differ now): ueventd creates it again
+[ -c /dev/mvc3dhw ] && rm -f /dev/mvc3dhw
 insmod "$KO" fp_enable=1 own_display=1 || fail 'LOAD_FAILED: inspect kernel log; no forced load attempted'
 # Android creates the device node asynchronously after misc_register returns.
 i=0
@@ -45,4 +47,5 @@ if [ "$ENABLE_MVC3D_APP_DECODER" != 0 ]; then
  provision_mvc3d_decoder_access || fail DECODER_ACCESS_FAILED
 fi
 status "READY: $(cat /sys/module/mvc3d/version), shared MVC 3D interface"
-# No rmmod on shutdown, disable or app exit; a reboot removes the helper.
+# No rmmod on shutdown or app exit. Switched off with the Action button while idle, the helper is
+# unloaded and the decoder input put back (action.sh); else a reboot removes it.
