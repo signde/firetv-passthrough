@@ -85,5 +85,14 @@ struct mvc3d_hw_present {
 /* __u32 1: -ENODEV if HDMI frame packing is not available (MVC3D_HW_START in FP mode arms it) */
 #define MVC3D_HW_SET_FP		_IOW(MVC3D_IOC_MAGIC, 0x25, __u32)
 #define MVC3D_HW_PRESENT	_IOW(MVC3D_IOC_MAGIC, 0x26, struct mvc3d_hw_present)
+/*
+ * __u32 MVC3D_HW_EYES_*: which eye the stream's base view is, in a frame packed session, also while it plays
+ * (from the next decoded picture). Right first: Matroska StereoMode 14 (both eyes in one block, right eye
+ * first), a Blu-ray playlist's MVC_Base_view_R_flag, or the viewer flipping the eyes. Every MVC3D_HW_START is
+ * left first. EINVAL: no frame packed session.
+ */
+#define MVC3D_HW_EYES_LEFT_FIRST	0
+#define MVC3D_HW_EYES_RIGHT_FIRST	1
+#define MVC3D_HW_SET_EYES	_IOW(MVC3D_IOC_MAGIC, 0x27, __u32)
 
 #endif /* _UAPI_MVC3D_H */

@@ -31,6 +31,56 @@
 #define MVC_MOD "amvdec_h264mvc"
 #define MVC_PARAMS "/sys/module/" MVC_MOD "/parameters/"
 #define SYS_FREERUN "class/video/freerun_mode"
+
+/*
+ * The picture held black while the output switches - from just before the frame packed mode set until
+ * the session's first picture is shown, and from a stop until the 2D mode is back - so the display
+ * never shows the frames in between (the UI or the last picture in the other mode). The HDMI driver's
+ * video mute (the VPP puts out black; the signal, its timing and the 3D VSIF go on) on a path of its
+ * own: the HDCP code's unmute does not end it. Ended at the latest BLACK_MAX_MS after it began.
+ */
+#define MVC3D_VID_MUTE_PATH 0x100000
+#define BLACK_MAX_MS 15000
+#define BLACK_AFTER_FIRST_MS 100
+#define BLACK_AFTER_2D_MS 300
+static void (*p_video_mute_op)(u32 flag, unsigned int path);
+static bool black_on;
+static DEFINE_MUTEX(black_lock);
+static bool black_hold = true;
+module_param(black_hold, bool, 0644);
+MODULE_PARM_DESC(black_hold, "a black picture while the output switches to and from frame packing");
+
+static void black_end_fn(struct work_struct *w);
+static DECLARE_DELAYED_WORK(black_end_work, black_end_fn);
+
+/* (process context) on: black (again: a mode set may have reset the VPP's mute); off: shown */
+static void black(bool on)
+{
+	if (!p_video_mute_op || (on && !READ_ONCE(black_hold)))
+		return;
+	mutex_lock(&black_lock);
+	if (on || black_on) {
+		p_video_mute_op(on ? 0 : 1, MVC3D_VID_MUTE_PATH);
+		if (on != black_on)
+			pr_info("picture %s\n", on ? "held black" : "shown again");
+		WRITE_ONCE(black_on, on);
+	}
+	mutex_unlock(&black_lock);
+	if (on)
+		mod_delayed_work(system_wq, &black_end_work, msecs_to_jiffies(BLACK_MAX_MS));
+}
+
+static void black_end_fn(struct work_struct *w)
+{
+	black(false);
+}
+
+/* (any context) the black ends in ms */
+static void black_end_in(unsigned int ms)
+{
+	if (READ_ONCE(black_on))
+		mod_delayed_work(system_wq, &black_end_work, msecs_to_jiffies(ms));
+}
 #define FP_PARAM "/sys/module/aml_media/parameters/framepacking_support"
 
 static void (*p_set_freerun_mode)(int mode);
@@ -1094,7 +1144,8 @@ static struct vframe_s *sc2_get(void *op_arg)
 			mvc3d_fp_conv_vf(vf);
 		h->disp_head = (h->disp_head + 1) % NSLOT;
 		h->disp_cnt--;
-		h->shown++;
+		if (!h->shown++)
+			black_end_in(BLACK_AFTER_FIRST_MS);
 		h->late_us_sum += late;
 		h->late_cnt++;
 		if (late > h->late_max_us)
@@ -1328,6 +1379,8 @@ static void hw_stop(struct sc2_dev *h)
 	bool decoder, fp = h->fp;
 	int bad;
 
+	if (fp && h->display)
+		black(true);
 	spin_lock_irqsave(&h->lock, flags);
 	h->started = false;
 	drop_all_locked(h, false);
@@ -1356,6 +1409,7 @@ static void hw_stop(struct sc2_dev *h)
 		bad += mvc3d_display_give_back();
 		h->display = false;
 	}
+	black_end_in(BLACK_AFTER_2D_MS);
 	h->restore_errors = bad;
 	if (bad)
 		pr_err("stop: %d setting(s) not put back (see above)\n", bad);
@@ -1407,10 +1461,12 @@ static long ioc_start(struct sc2_dev *h, void __user *p)
 		/* the UI over both eyes only for a player that draws it per eye */
 		mvc3d_ui3d_want(s.reserved[1] & MVC3D_HW_F_UI3D);
 		if (mvc3d_own_display()) {
+			black(true);
 			r = mvc3d_display_take();
 			if (r)
 				goto fail_hooks;
 			h->display = true;
+			black(true);
 		}
 	}
 	r = need_pool ? mvc3d_pool_get(h->misc.this_device) : 0;
@@ -1429,7 +1485,9 @@ static long ioc_start(struct sc2_dev *h, void __user *p)
 	}
 	h->fp = fp;
 	session_save(h);
+	/* the base view in the left eye; MVC3D_HW_SET_EYES may swap them (view_mode 2) */
 	mvc3d_sysfs_write(MVC_PARAMS "view_mode", h->fp ? "3" : "0");
+	h->right_first = false;
 	mvc3d_sysfs_write(MVC_PARAMS "drop_thread_hold", "0");
 	if (h->fp) {
 		mvc3d_sysfs_write(FP_PARAM, "1");
@@ -1474,6 +1532,7 @@ fail_hooks:
 	}
 fail_pool:
 	mvc3d_pool_hooks(false);
+	black(false);
 	return r;
 }
 
@@ -1608,6 +1667,31 @@ static long hw_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		/* frame packing is armed by MVC3D_HW_START in MVC3D_HW_FP mode */
 		return on && !mvc3d_fp_ok ? -ENODEV : 0;
 	}
+	case MVC3D_HW_SET_EYES: {
+		u32 eyes;
+
+		if (get_user(eyes, (u32 __user *)p))
+			return -EFAULT;
+		if (eyes > MVC3D_HW_EYES_RIGHT_FIRST)
+			return -EINVAL;
+		mutex_lock(&h->mlock);
+		if (!h->started || !h->fp) {
+			r = -EINVAL;
+		} else {
+			/*
+			 * the MVC decoder's own eye order (as CoreELEC's Kodi for a right first
+			 * stream): view_mode 3, the base view in VD1 (left eye); 2, the other view
+			 * there. Read by the decoder for each picture it outputs.
+			 */
+			r = mvc3d_sysfs_write(MVC_PARAMS "view_mode", eyes ? "2" : "3");
+			if (!r) {
+				h->right_first = eyes;
+				pr_info("eyes: %s first\n", eyes ? "right" : "left");
+			}
+		}
+		mutex_unlock(&h->mlock);
+		return r;
+	}
 	}
 	return -ENOTTY;
 }
@@ -1701,18 +1785,26 @@ static int stats_show(struct seq_file *m, void *v)
 	struct sc2_dev *h = mvc3d_dev;
 	unsigned long flags;
 	char st[NSLOT + 1];
+	const char *mode;
 	int i;
 
 	spin_lock_irqsave(&h->lock, flags);
 	for (i = 0; i < NSLOT; i++)
 		st[i] = "-RCQSXD"[h->slots[i].state];
 	st[i] = 0;
+	if (!h->started)
+		mode = "stopped";
+	else if (!h->fp)
+		mode = "2D";
+	else
+		mode = h->right_first ? "frame packed (right eye first)" : "frame packed";
 	seq_printf(m, "mvc3d %s: client %s, %s, decoder %s, route %s, last stop: %d not put back\n",
-		   MVC3D_MODULE_VERSION, h->owner ? "yes" : "no",
-		   h->started ? (h->fp ? "frame packed" : "2D") : "stopped",
+		   MVC3D_MODULE_VERSION, h->owner ? "yes" : "no", mode,
 		   h->prov_reg ? "registered" : "none",
 		   h->routed ? "here" : h->route_lost ? "LOST (default map not back)" : "default",
 		   h->restore_errors);
+	seq_printf(m, "picture held black: %s (while switching: %d, video mute %d)\n",
+		   READ_ONCE(black_on) ? "yes" : "no", READ_ONCE(black_hold), !!p_video_mute_op);
 	seq_printf(
 		m,
 		"slots %s (Ready Client Queued Shown X-retired D-done, waiting for older), ready %d, queued %d, vsync %u us, lead %llu us\n",
@@ -1780,6 +1872,9 @@ static int __init sc2_init(void)
 	mvc3d_pool_init();
 	p_set_freerun_mode = (void *)kallsyms_lookup_name("set_freerun_mode");
 	p_video_set_disable = (void *)kallsyms_lookup_name("_video_set_disable");
+	p_video_mute_op = (void *)kallsyms_lookup_name("hdmitx21_video_mute_op");
+	if (!p_video_mute_op)
+		pr_warn("hdmitx21_video_mute_op not found: no black picture while the output switches\n");
 	if (!p_video_set_disable)
 		pr_warn("_video_set_disable not found: a seek can leave the video layer off\n");
 	/*
@@ -1825,6 +1920,8 @@ static void __exit sc2_exit(void)
 	if (h->started)
 		hw_stop(h);
 	mutex_unlock(&h->mlock);
+	cancel_delayed_work_sync(&black_end_work);
+	black(false);
 	/* (a route retry re-arms itself: cancelled after it ran; the route back now if no decoder) */
 	flush_delayed_work(&route_work);
 	cancel_delayed_work_sync(&route_work);

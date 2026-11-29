@@ -26,8 +26,19 @@ or reading its status does not start anything. A session belongs to the open fil
   then, per decoded picture: `MVC3D_HW_WAIT` (the next picture, with its `gen`), `MVC3D_HW_PRESENT` (show it
   from the vsync nearest `due_ns`, `CLOCK_MONOTONIC`) or `MVC3D_HW_RELEASE` (drop it). `MVC3D_HW_FLUSH` drops
   everything queued (a seek) and returns the new `gen`.
+- `MVC3D_HW_SET_EYES` (`__u32`, frame packed sessions, also while playing): `MVC3D_HW_EYES_RIGHT_FIRST` when the
+  stream's base view is the right eye (Matroska `StereoMode` 14, "both eyes laced, right eye first", from a
+  Blu-ray playlist's `MVC_Base_view_R_flag`), or to let the viewer flip the eyes; `MVC3D_HW_EYES_LEFT_FIRST`
+  back. It sets the MVC decoder's own `view_mode` (2: right first, 3: left first), as CoreELEC's Kodi does,
+  from the next decoded picture on. Every start is left first.
 - The last close of the file (also when the player crashes): the display put back as it was before, the route
   back to default, the session's probes removed - idle again.
+
+The switch to frame packing and back is one HDMI mode change each (when the mode name stays the same, e.g.
+1080p24hz to frame packed 1080p24hz, it goes through `dummy_l` as Android does, not through a second HDMI mode),
+and the picture is held black meanwhile: the HDMI driver's video mute, on a path of its own, from just before the
+mode change until the session's first picture is shown, and from the stop until the 2D mode is back. The display
+never shows the frames in between; the signal and its 3D VSIF are not interrupted by it.
 
 `read()` returns one status line, `armed=N on=N started=N ui3d=N`. Writing `arm` arms frame packing (and
 registers the HDMI probes) until that file is closed, for players that set the HDMI mode themselves.
@@ -53,8 +64,6 @@ helper itself (amvideo's `threedim_mode` attribute), so players do not need `/de
 Access is intentionally available to all apps, as for `/dev/dvfel`: an app can claim a session and switch the
 HDMI output; this is not a security boundary against hostile apps. No global SELinux permissive mode is used.
 
-Not covered by an automated test. The frame packing itself (helper versions up to .15, loaded per session by
-Wholphin FEL's root script) was hardware-tested on a Fire TV Cube 3rd gen (PS7718.5826N) with a 3D projector:
-Avatar, Billy Lynn's Long Halftime Walk, Money From Home, Dune, Dredd, Mission: Impossible - Fallout. This
-shared form (.16: loaded at boot, idle until a session, the display set up in-kernel) and the UI over both
-eyes (.17) are not hardware-tested yet.
+Not covered by an automated test. Hardware-tested on a Fire TV Cube 3rd gen (PS7718.5826N) through Wholphin
+FEL's in-app player, with a NexiGo PJ08 projector and a Panasonic VT50 plasma: Avatar, Billy Lynn's Long
+Halftime Walk, Money From Home, Dune, Dredd, Mission: Impossible - Fallout, Ghostbusters (2016, right eye first).

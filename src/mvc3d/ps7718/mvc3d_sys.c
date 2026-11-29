@@ -188,16 +188,30 @@ static int osd_set(int i, const char *debug, const char *blank)
  * same name. A player that switches the display to the film's rate first (Wholphin's refresh rate
  * switching, 2026-11-26) leaves it at 1080p24hz, and setting 1080p24hz again did not turn frame packing
  * on; back to 2D from frame packing would not turn it off. So when the name stays the same, the mode
- * goes through 1080p60hz first (the Cube's usual mode, one every 1080p sink takes).
+ * goes through another mode first: dummy_l, the mode Android itself passes through between two modes
+ * (no HDMI mode of its own: the display sees one mode change, not two with an HDCP authentication
+ * each); 1080p60hz (the Cube's usual mode) if that cannot be set.
  */
-#define VIA_MODE "1080p60hz"
+static char via_mode[16] = "dummy_l";
+module_param_string(via_mode, via_mode, sizeof(via_mode), 0644);
+MODULE_PARM_DESC(via_mode,
+		 "the mode set first when the mode name stays the same (dummy_l: no HDMI mode of its own, as Android does it; 1080p60hz: a second HDMI mode set, as before .26)");
+
 static void mode_change_via(const char *from, const char *to)
 {
+	const char *via = via_mode[0] ? via_mode : "1080p60hz";
+	bool dummy = !strncmp(via, "dummy", 5);
+
 	if (strcmp(from, to))
 		return;
-	pr_info("display: %s again, through %s for a real mode set\n", to, VIA_MODE);
-	mvc3d_sys_write(SYS_MODE, VIA_MODE);
-	msleep(2000);
+	pr_info("display: %s again, through %s for a real mode set\n", to, via);
+	if (mvc3d_sys_write(SYS_MODE, via) && dummy) {
+		via = "1080p60hz";
+		dummy = false;
+		pr_info("display: no %s, through %s\n", via_mode, via);
+		mvc3d_sys_write(SYS_MODE, via);
+	}
+	msleep(dummy ? 100 : 2000);
 }
 
 /*

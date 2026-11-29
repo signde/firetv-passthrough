@@ -117,7 +117,7 @@
 #include <linux/amlogic/media/vout/vinfo.h>
 #include <linux/amlogic/media/vout/hdmi_tx21/hdmi_tx_module.h>
 
-#define MVC3D_MODULE_VERSION "2026.11.28.25-gazelle"
+#define MVC3D_MODULE_VERSION "2026.11.28.26-gazelle"
 
 #ifndef MODE_3D_ENABLE
 #define MODE_3D_ENABLE 0x00000001
@@ -177,6 +177,7 @@ struct sc2_dev {
 	int was_3d_type; /* -1: not read */
 	int restore_errors; /* the last stop: what could not be put back (stats) */
 	bool route_lost; /* the default vfm map could not be put back: retried */
+	bool right_first; /* this session's base view is the right eye (MVC3D_HW_SET_EYES) */
 };
 
 /* mvc3d_main.c */
