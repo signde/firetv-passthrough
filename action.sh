@@ -5,6 +5,12 @@
 MODDIR=${0%/*}
 CFG=$MODDIR/config.sh
 V=$MODDIR/video
+# the loader (video/mvc3d-service.sh) holds this lock while it runs: at boot it waits for the system
+LOCK=/dev/firetv_mvc3d_start.lock
+BB=${MAGISK_BUSYBOX:-/data/adb/magisk/busybox}
+loader_running() {
+    [ -x "$BB" ] && ! "$BB" flock -n "$LOCK" true 2>/dev/null
+}
 if [ "$(getprop ro.product.device)" != gazelle ]; then
     echo "MVC 3D is only for the Fire TV Cube 3rd gen."
     exit 0
@@ -15,7 +21,11 @@ if [ "$ENABLE_MVC3D" = 1 ]; then
     sed -i 's/^ENABLE_MVC3D=.*/ENABLE_MVC3D=0/' "$CFG" || { echo "Cannot change $CFG."; exit 1; }
     rm -f "$MODDIR/sepolicy.rule"
     echo "MVC 3D (Blu-ray 3D) is now OFF."
-    if [ ! -d /sys/module/mvc3d ]; then
+    if loader_running; then
+        # (it reads the setting at every step: it stops, and unloads what it loaded)
+        echo "The helper was still starting: it stops there and stays off."
+        exit 0
+    elif [ ! -d /sys/module/mvc3d ]; then
         exit 0
     elif ! grep -q 'client no, stopped, decoder none' /sys/kernel/debug/mvc3d/hw_stats 2>/dev/null; then
         echo "A player is using it now: it stays loaded until the next reboot."
@@ -46,11 +56,11 @@ else
     echo "MVC 3D (Blu-ray 3D) is now ON, and stays on until switched off here."
     if [ -d /sys/module/mvc3d ]; then
         echo "The helper is already running."
-    elif [ "$(getprop sys.boot_completed)" != 1 ]; then
+    elif loader_running || [ "$(getprop sys.boot_completed)" != 1 ]; then
         echo "It starts once the system has started."
     else
         echo "Starting the helper..."
-        /data/adb/magisk/busybox sh "$V/mvc3d-service.sh" "$V" > "$V/mvc3d.log" 2>&1
+        "$BB" sh "$V/mvc3d-service.sh" "$V" > "$V/mvc3d.log" 2>&1
         s=$(cat "$V/mvc3d-status.txt" 2>/dev/null)
         case "$s" in
             READY*) echo "Ready: no reboot needed. 3D-capable players now offer Blu-ray 3D." ;;

@@ -9,7 +9,10 @@ exec 9>/dev/firetv_mvc3d_start.lock
 /data/adb/magisk/busybox flock -n 9 || exit 0
 status() { echo "$*" > "$M/mvc3d-status.txt"; echo "$*"; }
 fail() { [ ! -e /dev/mvc3dhw ] || chmod 000 /dev/mvc3dhw 2>/dev/null; status "$*"; exit 1; }
-stop_requested() { [ -e "$OWNER/disable" ] || [ -e "$OWNER/remove" ]; }
+# MVC 3D switched off meanwhile (the Action button, which leaves the stopping to this loader while it
+# runs), or the module disabled or removed: read again at every step
+mvc3d_wanted() { (. "$OWNER/config.sh" 2>/dev/null && [ "$ENABLE_MVC3D" = 1 ]); }
+stop_requested() { [ -e "$OWNER/disable" ] || [ -e "$OWNER/remove" ] || ! mvc3d_wanted; }
 status WAITING
 # Do not block Android boot; the stock MVC decoder must be there before the helper.
 i=0
@@ -30,6 +33,7 @@ fi
 # until a session starts.
 # a node left by an earlier unload (its minor may differ now): ueventd creates it again
 [ -c /dev/mvc3dhw ] && rm -f /dev/mvc3dhw
+stop_requested && fail DISABLED
 insmod "$KO" fp_enable=1 own_display=1 || fail 'LOAD_FAILED: inspect kernel log; no forced load attempted'
 # Android creates the device node asynchronously after misc_register returns.
 i=0
@@ -45,6 +49,14 @@ provision_mvc3d_access || fail PLAYER_ACCESS_FAILED
 [ -f "$OWNER/config.sh" ] && . "$OWNER/config.sh"
 if [ "$ENABLE_MVC3D_APP_DECODER" != 0 ]; then
  provision_mvc3d_decoder_access || fail DECODER_ACCESS_FAILED
+fi
+# switched off while loading: unloaded again, the decoder input as it was
+if stop_requested; then
+ chmod 000 /dev/mvc3dhw 2>/dev/null
+ rmmod mvc3d && rm -f /dev/mvc3dhw
+ unprovision_mvc3d_decoder_access
+ status DISABLED
+ exit 0
 fi
 status "READY: $(cat /sys/module/mvc3d/version), shared MVC 3D interface"
 # No rmmod on shutdown or app exit. Switched off with the Action button while idle, the helper is
