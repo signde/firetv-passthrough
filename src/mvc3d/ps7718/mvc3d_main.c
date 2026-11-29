@@ -331,15 +331,35 @@ static void read_default(struct sc2_dev *h)
  * "decoder.h264mvc" matches "default" by its prefix and the first map wins: "default" is off
  * meanwhile
  */
+/*
+ * tests: N > 0: the next session start cannot add its route (as if vfm refused it, after the default
+ * map was taken off) and the next N attempts to put the default map back fail as well: the start's
+ * failure path and the retries, ending with the default map back
+ */
+static int test_route_fail;
+module_param(test_route_fail, int, 0644);
+MODULE_PARM_DESC(test_route_fail,
+		 "tests: N > 0: the next start's route fails, and so do the next N attempts to put the default route back");
+static bool test_route_failing;
+
 /* (h->mlock held) the default map as it was before: 0, or -EIO (h->route_lost: retried) */
 static int default_back(struct sc2_dev *h)
 {
 	char id[32], chain[160];
+	bool test = test_route_failing && READ_ONCE(test_route_fail) > 0;
 
 	strscpy(id, "default", sizeof(id));
 	strscpy(chain, h->default_chain, sizeof(chain));
-	if (vfm_map_add(id, chain) < 0) {
-		pr_err("cannot put vfm map default back (%s): decoders have no route\n", chain);
+	if (test) {
+		test_route_fail--;
+		test_route_failing = test_route_fail > 0;
+		pr_warn("test: vfm map default not put back (%d more)\n", test_route_fail);
+	}
+	if (test || vfm_map_add(id, chain) < 0) {
+		/* (retried: said once) */
+		if (!h->route_lost)
+			pr_err("cannot put vfm map default back (%s): decoders have no route, retried\n",
+			       chain);
 		h->route_lost = true;
 		return -EIO;
 	}
@@ -362,6 +382,12 @@ static int route(struct sc2_dev *h, bool on)
 		strscpy(id, HW_MAP_ID, sizeof(id));
 		strscpy(chain, HW_MAP_CHAIN, sizeof(chain));
 		vfm_map_remove(id);
+		if (READ_ONCE(test_route_fail) > 0 && !test_route_failing) {
+			test_route_failing = true;
+			pr_warn("test: vfm map %s not added\n", id);
+			default_back(h);
+			return -EIO;
+		}
 		if (vfm_map_add(id, chain) < 0) {
 			pr_err("cannot add vfm map %s\n", id);
 			default_back(h);
@@ -1239,8 +1265,8 @@ static void route_off_fn(struct work_struct *w)
 	/* (started: a new session has the route) */
 	if (!h->started && READ_ONCE(h->prov_reg))
 		pr_warn("the decoder still runs after its client left: its buffers and route stay until it stops\n");
-	else if (!h->started && route(h, false) && ++route_tries < 5)
-		schedule_delayed_work(&route_work, HZ);
+	else if (!h->started && route(h, false))
+		schedule_delayed_work(&route_work, ++route_tries < 5 ? HZ : 10 * HZ);
 	mutex_unlock(&h->mlock);
 }
 
@@ -1394,6 +1420,11 @@ static long ioc_start(struct sc2_dev *h, void __user *p)
 	r = route(h, true);
 	if (r) {
 		mvc3d_pool_put();
+		/* the default map not back either: retried as after a stop, until it is */
+		if (h->route_lost) {
+			route_tries = 0;
+			schedule_delayed_work(&route_work, HZ);
+		}
 		goto fail_display;
 	}
 	h->fp = fp;
