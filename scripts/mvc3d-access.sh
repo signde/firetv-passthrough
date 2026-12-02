@@ -114,6 +114,32 @@ provision_mvc3d_decoder_access() {
     echo "decoder input $n: type $t -> $new ($how), mode $mode -> $(stat -c %a "$n")"
 }
 
+# MVC 3D switched off (the Action button), under the loader's lock: the helper unloaded if it is loaded and no
+# player uses it, and the decoder input put back; what happened on stdout. Returns 0 (the caller retries on 1:
+# the lock held).
+mvc3d_switch_off() {
+    v=$1/video
+    if [ ! -d /sys/module/mvc3d ]; then
+        return 0
+    elif ! grep -q 'client no, stopped, decoder none' /sys/kernel/debug/mvc3d/hw_stats 2>/dev/null; then
+        echo "A player is using it now: it stays loaded until the next reboot."
+    else
+        chmod 000 /dev/mvc3dhw 2>/dev/null
+        if rmmod mvc3d; then
+            # (ueventd may not unlink a node with the module's SELinux type: removed here)
+            rm -f /dev/mvc3dhw
+            unprovision_mvc3d_decoder_access >> "$v/mvc3d.log" 2>&1 ||
+                echo "The decoder's permissions come back at the next reboot."
+            echo DISABLED > "$v/mvc3d-status.txt"
+            echo "Unloaded; the MVC decoder has its own permissions again. No reboot needed."
+        else
+            chmod 666 /dev/mvc3dhw 2>/dev/null
+            echo "It could not be unloaded now: it is gone after the next reboot."
+        fi
+    fi
+    return 0
+}
+
 # MVC 3D switched off without a reboot (the Action button, the helper unloaded): the decoder input's type
 # and mode back as they were before this boot's change. The SELinux rules stay loaded, unused, until the
 # reboot.

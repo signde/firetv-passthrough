@@ -6,7 +6,7 @@ MODDIR=${0%/*}
 CFG=$MODDIR/config.sh
 V=$MODDIR/video
 # the loader (video/mvc3d-service.sh) holds this lock while it runs: at boot it waits for the system
-LOCK=/dev/firetv_mvc3d_start.lock
+LOCK=${MVC3D_LOCK:-/dev/firetv_mvc3d_start.lock}
 BB=${MAGISK_BUSYBOX:-/data/adb/magisk/busybox}
 loader_running() {
     [ -x "$BB" ] && ! "$BB" flock -n "$LOCK" true 2>/dev/null
@@ -21,29 +21,36 @@ if [ "$ENABLE_MVC3D" = 1 ]; then
     sed -i 's/^ENABLE_MVC3D=.*/ENABLE_MVC3D=0/' "$CFG" || { echo "Cannot change $CFG."; exit 1; }
     rm -f "$MODDIR/sepolicy.rule"
     echo "MVC 3D (Blu-ray 3D) is now OFF."
-    if loader_running; then
-        # (it reads the setting at every step: it stops, and unloads what it loaded)
-        echo "The helper was still starting: it stops there and stays off."
-        exit 0
-    elif [ ! -d /sys/module/mvc3d ]; then
-        exit 0
-    elif ! grep -q 'client no, stopped, decoder none' /sys/kernel/debug/mvc3d/hw_stats 2>/dev/null; then
-        echo "A player is using it now: it stays loaded until the next reboot."
-    else
+    if [ ! -x "$BB" ]; then
+        [ -d /sys/module/mvc3d ] || exit 0
         . "$MODDIR/scripts/mvc3d-access.sh"
-        chmod 000 /dev/mvc3dhw 2>/dev/null
-        if rmmod mvc3d; then
-            # (ueventd may not unlink a node with the module's SELinux type: removed here)
-            rm -f /dev/mvc3dhw
-            unprovision_mvc3d_decoder_access >> "$V/mvc3d.log" 2>&1 ||
-                echo "The decoder's permissions come back at the next reboot."
-            echo DISABLED > "$V/mvc3d-status.txt"
-            echo "Unloaded; the MVC decoder has its own permissions again. No reboot needed."
-        else
-            chmod 666 /dev/mvc3dhw 2>/dev/null
-            echo "It could not be unloaded now: it is gone after the next reboot."
-        fi
+        mvc3d_switch_off "$MODDIR"
+        exit 0
     fi
+    # Under the loader's lock (busybox flock holds it while the command runs; the loader takes it with -n and
+    # exits when it is held): a loader still running is done first - it reads the setting at each step and
+    # stops, or, already past its last check, loads the helper - then what is left is unloaded. At most 5 min:
+    # the loader's longest wait for the system at boot.
+    i=0
+    failed=0
+    until "$BB" flock -n "$LOCK" sh -c 'OWNER=$1; . "$1/scripts/mvc3d-access.sh" && mvc3d_switch_off "$1"' sh "$MODDIR"; do
+        if loader_running; then
+            failed=0
+            [ "$i" -gt 0 ] || echo "Waiting for the helper to finish starting..."
+        elif [ "$failed" -ge 1 ]; then
+            # (the lock was free twice: the switch-off itself failed)
+            echo "It could not be switched off now: it is not loaded after the next reboot."
+            exit 1
+        else
+            failed=1
+        fi
+        i=$((i + 1))
+        if [ "$i" -gt 600 ]; then
+            echo "The helper is still starting: it is not loaded after the next reboot."
+            exit 0
+        fi
+        sleep 0.5
+    done
 else
     . "$MODDIR/video/verify-device.sh"
     if ! verify_video_device || [ ! -f "$V/mvc3d/$FEL_PROFILE/mvc3d.ko" ]; then

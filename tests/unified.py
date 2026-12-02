@@ -121,21 +121,28 @@ flock() { return 0; }
         self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
 
-    def test_action_off_while_the_loader_starts_leaves_it_to_the_loader(self):
+    def test_action_off_waits_for_a_running_loader(self):
         (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
         (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
         stub = self.base/'stub'
         stub.mkdir()
-        # the loader holds its lock (at boot it waits for the system): flock -n fails
-        (stub/'busybox').write_text('#!/bin/sh\n[ "$1" = flock ] && exit 1\nexit 0\n')
+        tries = self.base/'flock-tries'
+        # the loader holds its lock for the first two tries (at boot it waits for the system), then is done
+        (stub/'busybox').write_text(
+            '#!/bin/sh\n'
+            f'if [ "$1" = flock ]; then echo x >> "{tries}"; [ "$(wc -l < "{tries}")" -gt 2 ]; exit $?; fi\n'
+            'exit 0\n')
         (stub/'busybox').chmod(0o755)
-        result = self.run_shell('. "$MODPATH/action.sh"', MAGISK_BUSYBOX=str(stub/'busybox'))
+        result = self.run_shell('. "$MODPATH/action.sh"', MAGISK_BUSYBOX=str(stub/'busybox'),
+                                MVC3D_LOCK=str(self.base/'loader.lock'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('now OFF', result.stdout)
-        self.assertIn('still starting', result.stdout)
-        self.assertNotIn('Unloaded', result.stdout)
+        self.assertIn('Waiting for the helper to finish starting', result.stdout)
+        self.assertEqual(len(tries.read_text().splitlines()), 3)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
-        # the loader reads the setting at every step and stops
+        # the lock taken, the check that unloads a helper the loader left loaded runs (none here)
+        self.assertNotIn('still starting', result.stdout)
+        # and the loader reads the setting at every step, so a waiting one stops early
         loader = (ROOT/'video/mvc3d-service.sh').read_text()
         self.assertIn('ENABLE_MVC3D', loader)
         self.assertIn('stop_requested && fail DISABLED\ninsmod', loader)
