@@ -20,6 +20,28 @@ set_perm "$MODPATH/bin/frida-inject" 0 0 0700 || abort "Cannot set runtime permi
 if [ -f "$MODPATH/system/bin/aparam" ]; then
     set_perm "$MODPATH/system/bin/aparam" 0 2000 0755 || abort "Cannot set overlay permissions."
 fi
+# An update keeps the user's switches (the Action button's MVC 3D one included) from the installed module.
+old=/data/adb/modules/$(sed -n 's/^id=//p' "$MODPATH/module.prop")/config.sh
+if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
+    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER; do
+        v=$(sed -n "s/^$k=\([01]\)\$/\1/p" "$old" | tail -n 1)
+        [ -z "$v" ] || sed -i "s/^$k=.*/$k=$v/" "$MODPATH/config.sh" || abort "Cannot keep the settings."
+    done
+fi
+# MVC 3D (off by default; the Action button switches it): the SELinux types and rules for its device nodes,
+# applied by Magisk early in boot - a live policy change right after boot can crash system_server
+# (scripts/mvc3d-access.sh).
+if [ "$(getprop ro.product.device)" = gazelle ] && [ -f "$MODPATH/config.sh" ] &&
+    [ -f "$MODPATH/video/verify-device.sh" ] && [ -f "$MODPATH/scripts/mvc3d-access.sh" ]; then
+    . "$MODPATH/config.sh"
+    . "$MODPATH/video/verify-device.sh"
+    if [ "$ENABLE_MVC3D" = 1 ] && verify_video_device && [ -f "$MODPATH/video/mvc3d/$FEL_PROFILE/mvc3d.ko" ]; then
+        OWNER=$MODPATH
+        . "$MODPATH/scripts/mvc3d-access.sh"
+        note=$(mvc3d_boot_rules "$MODPATH") || abort "Cannot write the MVC 3D SELinux rules."
+        [ -z "$note" ] || ui_print "$note"
+    fi
+fi
 # Do this last: a rejected package must leave existing modules enabled.
 . "$MODPATH/scripts/legacy.sh"
 disable_legacy_modules /data/adb || abort "Could not disable legacy modules. Installation cancelled."

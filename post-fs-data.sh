@@ -1,0 +1,19 @@
+#!/system/bin/sh
+# Magisk post-fs-data: before zygote and system_server. With MVC 3D on (the Action button) and its SELinux
+# types not in the boot policy - a Magisk without a preinit partition ignores sepolicy.rule, as on Fire TV
+# Cubes - sepolicy.rule is applied live here, where a policy reload cannot crash system_server, instead of by
+# the loader once the system has settled (90 s after boot). Nothing is done with MVC 3D off.
+MODDIR=${0%/*}
+[ ! -e "$MODDIR/disable" ] || exit 0
+[ -f "$MODDIR/config.sh" ] && [ -f "$MODDIR/sepolicy.rule" ] || exit 0
+. "$MODDIR/config.sh"
+[ "$ENABLE_MVC3D" = 1 ] || exit 0
+# already in the policy (Magisk applied sepolicy.rule)
+(echo -n "u:object_r:firetv_mvc3d_device:s0" > /sys/fs/selinux/context) 2>/dev/null && exit 0
+PATH=/data/adb/magisk:$PATH
+. "$MODDIR/scripts/live-policy.sh"
+if live_policy --apply "$MODDIR/sepolicy.rule"; then
+    echo "MVC 3D SELinux rules applied before system_server" > "$MODDIR/video/mvc3d-policy.txt"
+else
+    echo "MVC 3D SELinux rules not applied early: the loader applies them after boot" > "$MODDIR/video/mvc3d-policy.txt"
+fi

@@ -98,6 +98,68 @@ flock() { return 0; }
     def service(self, **env):
         return self.run_shell('. "$MODPATH/service.sh"', **env)
 
+    def test_update_keeps_settings(self):
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\n')
+        old = self.adb/'modules/firetv_passthrough'
+        old.mkdir(parents=True)
+        (old/'config.sh').write_text('ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.module/'config.sh').read_text(),
+                         'ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+
+    def test_action_switches_mvc3d_off(self):
+        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
+        (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
+        result = self.run_shell('. "$MODPATH/action.sh"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('now OFF', result.stdout)
+        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
+        self.assertFalse((self.module/'sepolicy.rule').exists())
+        result = self.run_shell('. "$MODPATH/action.sh"', TEST_DEVICE='karat')
+        self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
+        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
+
+    def test_action_off_waits_for_a_running_loader(self):
+        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
+        stub = self.base/'stub'
+        stub.mkdir()
+        tries = self.base/'flock-tries'
+        # the loader holds its lock for the first two tries (at boot it waits for the system), then is done
+        (stub/'busybox').write_text(
+            '#!/bin/sh\n'
+            f'if [ "$1" = flock ]; then echo x >> "{tries}"; [ "$(wc -l < "{tries}")" -gt 2 ]; exit $?; fi\n'
+            'exit 0\n')
+        (stub/'busybox').chmod(0o755)
+        result = self.run_shell('. "$MODPATH/action.sh"', MAGISK_BUSYBOX=str(stub/'busybox'),
+                                MVC3D_LOCK=str(self.base/'loader.lock'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('now OFF', result.stdout)
+        self.assertIn('Waiting for the helper to finish starting', result.stdout)
+        self.assertEqual(len(tries.read_text().splitlines()), 3)
+        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
+        # the lock taken, the check that unloads a helper the loader left loaded runs (none here)
+        self.assertNotIn('still starting', result.stdout)
+        # and the loader reads the setting at every step, so a waiting one stops early
+        loader = (ROOT/'video/mvc3d-service.sh').read_text()
+        self.assertIn('ENABLE_MVC3D', loader)
+        self.assertIn('stop_requested && fail DISABLED\ninsmod', loader)
+
+    def test_post_fs_data_does_nothing_with_mvc3d_off(self):
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\n')
+        (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
+        stub = self.base/'stub'
+        stub.mkdir()
+        (stub/'magiskpolicy').write_text('#!/bin/sh\ntouch "$MODPATH/policy-called"\n')
+        (stub/'magiskpolicy').chmod(0o755)
+        result = self.run_shell('. "$MODPATH/post-fs-data.sh"', PATH=f'{stub}:{os.environ["PATH"]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.module/'policy-called').exists())
+        self.assertFalse((self.module/'video/mvc3d-policy.txt').exists())
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
