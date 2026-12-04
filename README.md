@@ -46,6 +46,15 @@ You can install the player before or after the module. Once the module is runnin
 the player needs neither a root grant nor another reboot. To use audio passthrough
 alone, set `ENABLE_FEL=0` in `/data/adb/modules/firetv_passthrough/config.sh` and reboot.
 
+## Optional Blu-ray 3D (MVC)
+
+MVC 3D is **off by default**. Leave it off for audio passthrough and Dolby Vision FEL/MEL.
+For frame-packed Blu-ray 3D playback, use a Cube 3 running **PS7718.5826N**, a
+3D-capable HDMI chain and a compatible player. In **Magisk → Modules → Fire TV AV**,
+press **Action** to enable MVC. Updates preserve your choice. In Wholphin FEL,
+enable **Blu-ray 3D (MVC) frame packing** in the experimental settings and Direct Play
+an MVC MKV with ExoPlayer. [MVC player interface](docs/MVC3D-INTERFACE.md)
+
 ## Supported firmware
 
 **Playback-tested** means playback was verified on hardware. **Static review** means

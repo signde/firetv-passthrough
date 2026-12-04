@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6 (experimental)
+
+- Adds optional Blu-ray 3D MVC frame packing on Fire TV Cube 3 firmware PS7718.5826N, contributed by en6ads. MVC is off by default. The module’s **Action** button in Magisk toggles it and updates preserve the setting. Audio passthrough and Dolby Vision FEL/MEL work with MVC off.
+- Supports right-eye-first titles and lets compatible players display menus and subtitles for both eyes. Turning MVC off during startup waits for the loader and unloads the helper.
+
 ## 0.2.5 (experimental)
 
 - Adds hardware-tested Dolby Vision Profile 7 FEL support on six Cube 3 builds: PS7713.5443N, PS7714.5503N, PS7714.5506N, PS7714.5507N, PS7715.5585N and PS7716.5665N. Builds 5585 and 5665 share one verified FEL helper.
