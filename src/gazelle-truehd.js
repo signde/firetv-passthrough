@@ -33,6 +33,12 @@ function mergeTruehdRates(caps, stock) {
   return merged.size === initial.size ? null : 'sup_sampling_rates=' + [...merged].sort((a,b) => a-b).join('|');
 }
 
+function withoutAc4Format(reply) {
+  if (!/^sup_formats=AUDIO_FORMAT_[A-Z0-9_]+(?:\|AUDIO_FORMAT_[A-Z0-9_]+)*$/.test(reply)) return reply;
+  const formats = reply.slice('sup_formats='.length).split('|');
+  return 'sup_formats=' + formats.filter(value => value !== 'AUDIO_FORMAT_AC4').join('|');
+}
+
 function correctGazelleTruehd(hal, hooks, enabled, event) {
   const pending = [];
   try {
@@ -92,15 +98,28 @@ function correctGazelleTruehd(hal, hooks, enabled, event) {
     }));
     const capsQuery = hal.getExportByName('get_hdmi_sink_cap_new');
     if (!capsQuery.equals(hal.base.add(0x27381))) throw new Error('Unexpected HDMI capability function layout');
+    // The codec-list bind mount is created only after the optional boot edit succeeds.
+    let hideAc4 = false;
+    try {
+      hideAc4 = / \/firetv-av-codecs\.\S+ \/vendor\/etc\/media_codecs\.xml /.test(File.readAllText('/proc/self/mountinfo'));
+    } catch (_) { /* Use stock formats if the mount table is unavailable. */ }
     let lastMerged = '';
     pending.push(Interceptor.attach(capsQuery, {
       onEnter(args) {
         const format = args[1].toUInt32();
-        this.rateQuery = enabled() && format === 0x0e000000 && !args[0].isNull() &&
-          args[0].readCString().split(';').includes('sup_sampling_rates');
+        if (!enabled() || args[0].isNull() || (!hideAc4 && format !== 0x0e000000)) return;
+        const keys = args[0].readCString().split(';');
+        this.formatQuery = hideAc4 && keys.includes('sup_formats');
+        this.rateQuery = format === 0x0e000000 && keys.includes('sup_sampling_rates');
       },
       onLeave(result) {
-        if (!this.rateQuery || result.isNull()) return;
+        if (result.isNull()) return;
+        if (this.formatQuery) {
+          const stock = result.readCString();
+          const filtered = withoutAc4Format(stock);
+          if (filtered !== stock) result.writeUtf8String(filtered);
+        }
+        if (!this.rateQuery) return;
         try {
           const merged = mergeTruehdRates(File.readAllText('/sys/class/amhdmitx/amhdmitx0/aud_cap'), result.readCString());
           if (!merged) return;
@@ -114,6 +133,7 @@ function correctGazelleTruehd(hal, hooks, enabled, event) {
       }
     }));
     hooks.push(...pending);
+    if (hideAc4) event('ac4-profile-refresh');
     try {
       const caps = File.readAllText('/sys/class/amhdmitx/amhdmitx0/aud_cap');
       const first = /^MAT, \d+ ch, ([0-9./]+) kHz,/m.exec(caps);

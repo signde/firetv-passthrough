@@ -33,6 +33,16 @@ restores the formats advertised by the connected TV or receiver. It checks Andro
 cached HDMI profiles when it attaches to the audio service and preserves the saved
 surround preferences.
 
+## Hide AC-4 decoder
+
+On a Cube 3, open **Magisk → Modules → Fire TV AV → Action**. Press **Right**
+on the remote to toggle **Hide AC-4 decoder**, then reboot. The menu shows the
+saved setting. It defaults to **OFF** and survives module updates.
+
+When enabled, Fire TV AV hides the decoder from apps and removes AC-4 from the
+reported HDMI formats. Let the module finish starting before opening Peacock.
+Peacock can then select DD+ Atmos on programs that offer it.
+
 ## Dolby Vision FEL
 
 On Cube 3, a compatible player supplies both layers of the Profile 7 stream. The Cube
@@ -51,7 +61,7 @@ alone, set `ENABLE_FEL=0` in `/data/adb/modules/firetv_passthrough/config.sh` an
 MVC 3D is **off by default**. Leave it off for audio passthrough and Dolby Vision FEL/MEL.
 For frame-packed Blu-ray 3D playback, use a Cube 3 running **PS7718.5826N**, a
 3D-capable HDMI chain and a compatible player. In **Magisk → Modules → Fire TV AV**,
-press **Action** to enable MVC. Updates preserve your choice. In Wholphin FEL,
+open **Action** and press **Left** on the remote to toggle MVC. Updates preserve your choice. In Wholphin FEL,
 enable **Blu-ray 3D (MVC) frame packing** in the experimental settings and Direct Play
 an MVC MKV with ExoPlayer. [MVC player interface](docs/MVC3D-INTERFACE.md)
 

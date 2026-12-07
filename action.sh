@@ -1,7 +1,5 @@
 #!/system/bin/sh
-# Magisk's Action button: MVC 3D (Blu-ray 3D frame packing) on or off, kept in config.sh (also across
-# updates), and effective now: switched on, the helper is loaded; switched off while no player uses it, it is
-# unloaded and the MVC decoder's permissions put back. Nothing else is changed: no display, no HDMI, no player.
+# Magisk displays script output. Read the Cube remote directly for the menu choice.
 MODDIR=${0%/*}
 CFG=$MODDIR/config.sh
 V=$MODDIR/video
@@ -12,10 +10,59 @@ loader_running() {
     [ -x "$BB" ] && ! "$BB" flock -n "$LOCK" true 2>/dev/null
 }
 if [ "$(getprop ro.product.device)" != gazelle ]; then
-    echo "MVC 3D is only for the Fire TV Cube 3rd gen."
+    echo "These settings are only for the Fire TV Cube 3rd gen."
     exit 0
 fi
-. "$CFG"
+# Ignore a second Action window so one remote press cannot toggle a setting twice.
+exec 8<"$MODDIR" || exit 1
+flock -n 8 || { echo "Another Fire TV AV action is open."; exit 1; }
+. "$CFG" || exit 1
+state_label() {
+    if [ "$1" = 1 ]; then echo ON; else echo OFF; fi
+}
+choose_setting() (
+    # The timeout watchdog can outlive its reader. Only the action owns this lock.
+    exec 8<&-
+    dir=$(mktemp -d "${TMPDIR:-/dev}/firetv-av-action.XXXXXX") || exit 1
+    reader=
+    trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null; wait "$reader" 2>/dev/null; fi
+          rm -f "$dir/keys"; rmdir "$dir"' EXIT
+    mkfifo "$dir/keys" || exit 1
+    timeout 30 getevent -ql > "$dir/keys" &
+    reader=$!
+    while read -r device type key value; do
+        [ "$type" = EV_KEY ] && [ "$value" = DOWN ] || continue
+        case "$key" in
+            KEY_LEFT|BTN_DPAD_LEFT)  echo mvc; return 0 ;;
+            KEY_RIGHT|BTN_DPAD_RIGHT) echo ac4; return 0 ;;
+            KEY_BACK|KEY_ESC|KEY_HOME|KEY_HOMEPAGE) return 0 ;;
+        esac
+    done < "$dir/keys"
+    wait "$reader"
+    status=$?
+    reader=
+    case "$status" in 0|124|143) return 0 ;; *) return 1 ;; esac
+)
+echo "Press a direction on the remote to toggle one setting:"
+echo "  LEFT    Blu-ray 3D (MVC)       $(state_label "$ENABLE_MVC3D")"
+echo "  RIGHT   Hide AC-4 decoder      $(state_label "$HIDE_AC4_DECODER")"
+echo "Back or no choice for 30 seconds cancels."
+choice=$(choose_setting) || { echo "Could not read the remote."; exit 1; }
+case "$choice" in
+    ac4)
+        case "$HIDE_AC4_DECODER" in
+            0) next=1 ;;
+            1) next=0 ;;
+            *) echo "Missing or invalid Hide AC-4 decoder setting."; exit 1 ;;
+        esac
+        sed -i "s/^HIDE_AC4_DECODER=$HIDE_AC4_DECODER\$/HIDE_AC4_DECODER=$next/" "$CFG" &&
+            grep -qx "HIDE_AC4_DECODER=$next" "$CFG" || { echo "Cannot change $CFG."; exit 1; }
+        echo "Hide AC-4 decoder is set to $(state_label "$next"). Reboot the Cube to apply."
+        exit 0
+        ;;
+    mvc) ;;
+    *) echo "No settings changed."; exit 0 ;;
+esac
 OWNER=$MODDIR
 if [ "$ENABLE_MVC3D" = 1 ]; then
     sed -i 's/^ENABLE_MVC3D=.*/ENABLE_MVC3D=0/' "$CFG" || { echo "Cannot change $CFG."; exit 1; }

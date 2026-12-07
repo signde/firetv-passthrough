@@ -81,3 +81,10 @@ for (const line of [narrow,wide.replace('8 ch','6 ch'),wide.replace('0x7','0x3')
 }
 assert.equal(merge(wide,stock),null);
 assert.equal(merge([narrow,wide].join('\n'),'sup_sampling_rates=192000'),null);
+
+const withoutAc4 = vm.runInNewContext(source + '\nwithoutAc4Format');
+const formats = 'sup_formats=AUDIO_FORMAT_E_AC3_JOC|AUDIO_FORMAT_AC4|AUDIO_FORMAT_DTS_HD';
+assert.equal(withoutAc4(formats), formats.replace('AUDIO_FORMAT_AC4|', ''));
+for (const other of ['sup_formats=AUDIO_FORMAT_AC4_TEST', stock, 'sup_formats=unrecognized|AUDIO_FORMAT_AC4']) {
+  assert.equal(withoutAc4(other), other);
+}

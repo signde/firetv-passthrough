@@ -80,7 +80,7 @@ while enabled; do
     [ "$current" = 6 ] || { log "BYPASS readback failed."; status "BYPASS_FAILED"; exit 1; }
     [ "$(pidof "$AUDIO_SERVICE")" = "$pid" ] || continue
     echo "$signature" > "$STATE/attached"
-    rm -f "$STATE/ready" "$STATE/fatal" "$STATE/truehd-baseline" "$STATE/expected-dolby"
+    rm -f "$STATE/ready" "$STATE/fatal" "$STATE/truehd-baseline" "$STATE/expected-dolby" "$STATE/ac4-refresh"
     log "Verified $FIRMWARE_PROFILE; using $AUDIO_AGENT for $AUDIO_SERVICE."
     status "ATTACHING pid=$pid profile=$FIRMWARE_PROFILE"
     FIFO="$STATE/events.fifo"
@@ -96,6 +96,7 @@ while enabled; do
                     case "$line" in *'"eac3":true'*|*'"eac3":1'*) expected="$expected 6" ;; esac
                     echo "$expected" > "$STATE/expected-dolby"
                     ;;
+                *'"kind":"ac4-profile-refresh"'*) touch "$STATE/ac4-refresh" ;;
                 *'"kind":"truehd-profile-refresh"'*)
                     echo "$line" | sed -n 's/.*"baseline":"\([0-9|]*\)".*/\1/p' > "$STATE/truehd-baseline" ;;
                 *'"kind":"ready"'*) touch "$STATE/ready"; status "ACTIVE pid=$pid version=$MODULE_VERSION" ;;
@@ -149,6 +150,8 @@ while enabled; do
             result=$?
             [ "$result" = 0 ] || log "Karat capability recovery returned $result; inspect audio profiles."
         fi
+    elif [ -f "$STATE/ac4-refresh" ]; then
+        CLASSPATH="$MODDIR/bin/gazelle-hdmi-profiles.dex" app_process /system/bin GazelleHdmiProfiles >> "$MODDIR/dts.log" 2>&1
     elif [ -s "$STATE/truehd-baseline" ]; then
         # Android caches HDMI profiles before our normal post-boot attachment.
         # Refresh only a connected HDMI output that still has the first entry's rates.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.7 (experimental)
+
+- Adds **Hide AC-4 decoder** for Fire TV Cube 3. It defaults to off. To enable it, open the module’s **Action** menu in Magisk, press **Right**, then reboot. Press **Left** in the menu for the separate MVC setting.
+- With AC-4 hidden, Peacock selected DD+ Atmos during a live 4K Dolby Vision match. Audio availability depends on the program.
+
 ## 0.2.6 (experimental)
 
 - Adds optional Blu-ray 3D MVC frame packing on Fire TV Cube 3 firmware PS7718.5826N, contributed by en6ads. MVC is off by default. The module’s **Action** button in Magisk toggles it and updates preserve the setting. Audio passthrough and Dolby Vision FEL/MEL work with MVC off.

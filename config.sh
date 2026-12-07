@@ -8,3 +8,5 @@ ENABLE_MVC3D=0
 # MVC 3D, when enabled: let players feed the stock MVC decoder input (/dev/amstream_vbuf) without root.
 # 0 = root only.
 ENABLE_MVC3D_APP_DECODER=1
+# Hide AC-4 decoder (Cube 3 only). Press Right in the Action menu to toggle, then reboot.
+HIDE_AC4_DECODER=0

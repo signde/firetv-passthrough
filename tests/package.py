@@ -54,19 +54,20 @@ for name in files:
     assert name not in ('uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh'), name
 print('PASS: audio/FEL package excludes the HDR controller and display-switching payloads')
 
-# The Action button only switches MVC 3D in config.sh: no display, HDMI or player control.
+# The Action menu controls MVC and AC-4 independently.
 action = files['action.sh']
-assert b'ENABLE_MVC3D' in action
+assert b'ENABLE_MVC3D' in action and b'HIDE_AC4_DECODER' in action
 for forbidden in (b'supervise', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
     assert forbidden not in action, forbidden
-print('PASS: the Action button only switches MVC 3D')
+print('PASS: the Action menu offers MVC and AC-4')
 
-# post-fs-data only applies the MVC 3D rules early, with MVC 3D on
+# Boot options are independent and leave the display alone.
 early = files['post-fs-data.sh']
 assert b'ENABLE_MVC3D' in early and b'sepolicy.rule' in early
 for forbidden in (b'insmod', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
     assert forbidden not in early, forbidden
-print('PASS: post-fs-data only applies the MVC 3D SELinux rules')
+assert b'HIDE_AC4_DECODER=0' in files['config.sh'] and b'scripts/hide-ac4.sh' in early
+print('PASS: early boot options leave display and player settings alone')
 
 assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]
 assert b"correctGazelleTruehd" not in files["runtime-karat.js"]

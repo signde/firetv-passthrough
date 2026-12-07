@@ -99,25 +99,49 @@ flock() { return 0; }
         return self.run_shell('. "$MODPATH/service.sh"', **env)
 
     def test_update_keeps_settings(self):
-        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\n')
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\nHIDE_AC4_DECODER=0\n')
         old = self.adb/'modules/firetv_passthrough'
         old.mkdir(parents=True)
-        (old/'config.sh').write_text('ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+        (old/'config.sh').write_text('ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\nHIDE_AC4_DECODER=1\n')
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.module/'config.sh').read_text(),
-                         'ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\n')
+                         'ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\nHIDE_AC4_DECODER=1\n')
+
+    def run_action(self, events="EV_KEY KEY_LEFT DOWN", **env):
+        command = '''
+timeout() { printf '%s\\n' "$EVENTS" | sed 's|^|/dev/input/event0: |'; }
+. "$MODPATH/action.sh"
+'''
+        return self.run_shell(command, EVENTS=events, TMPDIR=str(self.base), **env)
+
+    def test_action_ac4_and_cancel(self):
+        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+        cfg = self.module/'config.sh'
+        before = 'ENABLE_FEL=1\nENABLE_MVC3D=1\nHIDE_AC4_DECODER=0\n'
+        cfg.write_text(before)
+        for keys in ('', 'EV_KEY KEY_BACK DOWN', 'EV_KEY KEY_RIGHT UP', 'EV_KEY KEY_ENTER DOWN'):
+            result = self.run_action(keys)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('No settings changed', result.stdout)
+            self.assertEqual(cfg.read_text(), before)
+        for key, value in [('KEY_RIGHT', '1'), ('BTN_DPAD_RIGHT', '0')]:
+            result = self.run_action(f'EV_KEY {key} DOWN')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Reboot', result.stdout)
+            self.assertEqual(cfg.read_text(), before.replace('DECODER=0', f'DECODER={value}'))
+        self.assertFalse(list(self.base.glob('firetv-av-action.*')))
 
     def test_action_switches_mvc3d_off(self):
         (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
         (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
         (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
-        result = self.run_shell('. "$MODPATH/action.sh"')
+        result = self.run_action()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('now OFF', result.stdout)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
         self.assertFalse((self.module/'sepolicy.rule').exists())
-        result = self.run_shell('. "$MODPATH/action.sh"', TEST_DEVICE='karat')
+        result = self.run_action(TEST_DEVICE='karat')
         self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
 
@@ -133,7 +157,7 @@ flock() { return 0; }
             f'if [ "$1" = flock ]; then echo x >> "{tries}"; [ "$(wc -l < "{tries}")" -gt 2 ]; exit $?; fi\n'
             'exit 0\n')
         (stub/'busybox').chmod(0o755)
-        result = self.run_shell('. "$MODPATH/action.sh"', MAGISK_BUSYBOX=str(stub/'busybox'),
+        result = self.run_action(MAGISK_BUSYBOX=str(stub/'busybox'),
                                 MVC3D_LOCK=str(self.base/'loader.lock'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('now OFF', result.stdout)
