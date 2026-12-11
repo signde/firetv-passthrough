@@ -6,7 +6,14 @@ verify_firmware "$MODPATH" || abort "Unsupported audio libraries."
 (cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
 [ -x /system/bin/aparam ] || abort "Required audio parameter utility is missing."
 case "$(getprop ro.product.device)" in
-    gazelle) ;;
+    gazelle)
+        mkdir -p "$MODPATH/system/app/FireTVAV" &&
+            cp "$MODPATH/bin/FireTVAV.apk" "$MODPATH/system/app/FireTVAV/" ||
+            abort "Cannot install the Fire TV AV app."
+        mkdir -p "$MODPATH/system/vendor/lib" &&
+            cp "$MODPATH/bin/libfiretvav_iecpos.so" "$MODPATH/system/vendor/lib/" ||
+            abort "Cannot install the Dolby IEC audio helper."
+        ;;
     karat)
         mkdir -p "$MODPATH/system/bin" || abort "Cannot create utility overlay."
         sh "$MODPATH/scripts/patch_karat_aparam.sh" /system/bin/aparam "$MODPATH/system/bin/aparam" ||
@@ -15,15 +22,21 @@ case "$(getprop ro.product.device)" in
     *) abort "Supported devices: gazelle and karat only." ;;
 esac
 set_perm_recursive "$MODPATH" 0 0 0755 0644 || abort "Cannot set module permissions."
+set_perm "$MODPATH/scripts/settings-event.sh" 0 0 0755 || abort "Cannot set settings handler permissions."
 set_perm "$MODPATH/service.sh" 0 0 0755 || abort "Cannot set service permissions."
 set_perm "$MODPATH/bin/frida-inject" 0 0 0700 || abort "Cannot set runtime permissions."
+if [ -f "$MODPATH/system/vendor/lib/libfiretvav_iecpos.so" ]; then
+    set_perm "$MODPATH/system/vendor/lib/libfiretvav_iecpos.so" 0 0 0644 u:object_r:vendor_file:s0 ||
+        abort "Cannot set audio helper permissions."
+fi
 if [ -f "$MODPATH/system/bin/aparam" ]; then
     set_perm "$MODPATH/system/bin/aparam" 0 2000 0755 || abort "Cannot set overlay permissions."
 fi
 # An update keeps the user's switches (the Action button's MVC 3D one included) from the installed module.
 old=/data/adb/modules/$(sed -n 's/^id=//p' "$MODPATH/module.prop")/config.sh
 if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
-    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER; do
+    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER HIDE_REMOTE_PROMPT \
+             DISABLE_DEBLOCKING ENABLE_TEMPORAL_NR ENABLE_SHARPENING DISABLE_EDGE_SMOOTHING; do
         v=$(sed -n "s/^$k=\([01]\)\$/\1/p" "$old" | tail -n 1)
         [ -z "$v" ] || sed -i "s/^$k=.*/$k=$v/" "$MODPATH/config.sh" || abort "Cannot keep the settings."
     done

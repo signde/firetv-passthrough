@@ -33,12 +33,15 @@ class Unified(unittest.TestCase):
         self.utility.write_bytes(STOCK)
         self.utility.chmod(0o755)
         for name in ('customize.sh', 'service.sh', 'module.prop', 'scripts/legacy.sh',
-                     'scripts/patch_karat_aparam.sh'):
+                     'scripts/patch_karat_aparam.sh', 'scripts/set-mvc.sh', 'scripts/settings-event.sh',
+                     'action.sh', 'config.sh'):
             dest = self.module/name
             dest.parent.mkdir(exist_ok=True)
             dest.write_bytes((ROOT/name).read_bytes())
         (self.module/'bin').mkdir()
         (self.module/'bin/frida-inject').write_text('test-runtime')
+        for payload in ('FireTVAV.apk', 'libfiretvav_iecpos.so'):
+            (self.module/'bin'/payload).write_bytes(b'test-' + payload.encode())
         (self.module/'verify-firmware.sh').write_text('''
 verify_firmware() { FIRMWARE_PROFILE=test-profile; [ "${TEST_VERIFY:-yes}" = yes ]; }
 ''')
@@ -67,7 +70,7 @@ done
     def hash_payload(self):
         manifest = ''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(self.module))+'\n'
                            for p in sorted(self.module.rglob('*')) if p.is_file()
-                           and p.name not in ('payload.sha256', 'customize.sh', 'README.md'))
+                           and p.name not in ('payload.sha256', 'customize.sh', 'README.md', 'config.sh'))
         (self.module/'payload.sha256').write_text(manifest)
 
     def legacy(self, parent='modules', ident=IDS[0], marker=None):
@@ -99,54 +102,48 @@ flock() { return 0; }
         return self.run_shell('. "$MODPATH/service.sh"', **env)
 
     def test_update_keeps_settings(self):
-        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_MVC3D_APP_DECODER=1\nHIDE_AC4_DECODER=0\n')
+        cfg = self.module/'config.sh'
+        defaults = cfg.read_text()
         old = self.adb/'modules/firetv_passthrough'
         old.mkdir(parents=True)
-        (old/'config.sh').write_text('ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\nHIDE_AC4_DECODER=1\n')
+        switches = [line for line in defaults.splitlines() if line.startswith(('ENABLE_', 'HIDE_', 'DISABLE_'))]
+        self.assertIn('HIDE_REMOTE_PROMPT=0', switches)
+        expected = defaults
+        previous = []
+        for line in switches:
+            flipped = line[:-1] + str(1 - int(line[-1]))
+            previous.append(flipped)
+            expected = expected.replace(line, flipped)
+        (old/'config.sh').write_text('\n'.join(previous) + '\n')
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.module/'config.sh').read_text(),
-                         'ENABLE_FEL=0\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=0\nHIDE_AC4_DECODER=1\n')
+        self.assertEqual(cfg.read_text(), expected)
 
-    def run_action(self, events="EV_KEY KEY_LEFT DOWN", **env):
-        command = '''
-timeout() { printf '%s\\n' "$EVENTS" | sed 's|^|/dev/input/event0: |'; }
-. "$MODPATH/action.sh"
-'''
-        return self.run_shell(command, EVENTS=events, TMPDIR=str(self.base), **env)
+    def test_action_opens_app_only_on_cube(self):
+        before = (self.module/'config.sh').read_bytes()
+        command = 'am() { echo "am $*"; }; . "$MODPATH/action.sh"'
+        result = self.run_shell(command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'am start --user 0 -n net.signde.firetvav/.SettingsActivity')
+        result = self.run_shell(command, TEST_DEVICE='karat')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('am start', result.stdout)
+        self.assertIn('only available on the Fire TV Cube 3', result.stdout)
+        self.assertEqual((self.module/'config.sh').read_bytes(), before)
 
-    def test_action_ac4_and_cancel(self):
-        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
-        cfg = self.module/'config.sh'
-        before = 'ENABLE_FEL=1\nENABLE_MVC3D=1\nHIDE_AC4_DECODER=0\n'
-        cfg.write_text(before)
-        for keys in ('', 'EV_KEY KEY_BACK DOWN', 'EV_KEY KEY_RIGHT UP', 'EV_KEY KEY_ENTER DOWN'):
-            result = self.run_action(keys)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('No settings changed', result.stdout)
-            self.assertEqual(cfg.read_text(), before)
-        for key, value in [('KEY_RIGHT', '1'), ('BTN_DPAD_RIGHT', '0')]:
-            result = self.run_action(f'EV_KEY {key} DOWN')
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('Reboot', result.stdout)
-            self.assertEqual(cfg.read_text(), before.replace('DECODER=0', f'DECODER={value}'))
-        self.assertFalse(list(self.base.glob('firetv-av-action.*')))
+    def switch_mvc_off(self, **env):
+        return self.run_shell('sh "$MODPATH/scripts/set-mvc.sh" "$MODPATH" 0', **env)
 
-    def test_action_switches_mvc3d_off(self):
-        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+    def test_switch_mvc3d_off(self):
         (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
         (self.module/'sepolicy.rule').write_text('type firetv_mvc3d_device file_type\n')
-        result = self.run_action()
+        result = self.switch_mvc_off()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('now OFF', result.stdout)
         self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
         self.assertFalse((self.module/'sepolicy.rule').exists())
-        result = self.run_action(TEST_DEVICE='karat')
-        self.assertIn('only for the Fire TV Cube 3rd gen', result.stdout)
-        self.assertIn('ENABLE_MVC3D=0', (self.module/'config.sh').read_text())
 
-    def test_action_off_waits_for_a_running_loader(self):
-        (self.module/'action.sh').write_bytes((ROOT/'action.sh').read_bytes())
+    def test_switch_off_waits_for_a_running_loader(self):
         (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=1\nENABLE_MVC3D_APP_DECODER=1\n')
         stub = self.base/'stub'
         stub.mkdir()
@@ -157,7 +154,7 @@ timeout() { printf '%s\\n' "$EVENTS" | sed 's|^|/dev/input/event0: |'; }
             f'if [ "$1" = flock ]; then echo x >> "{tries}"; [ "$(wc -l < "{tries}")" -gt 2 ]; exit $?; fi\n'
             'exit 0\n')
         (stub/'busybox').chmod(0o755)
-        result = self.run_action(MAGISK_BUSYBOX=str(stub/'busybox'),
+        result = self.switch_mvc_off(MAGISK_BUSYBOX=str(stub/'busybox'),
                                 MVC3D_LOCK=str(self.base/'loader.lock'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('now OFF', result.stdout)
@@ -187,13 +184,19 @@ timeout() { printf '%s\\n' "$EVENTS" | sed 's|^|/dev/input/event0: |'; }
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.module/'system').exists())
+        for path in ('app/FireTVAV/FireTVAV.apk', 'vendor/lib/libfiretvav_iecpos.so'):
+            self.assertEqual((self.module/'system'/path).read_bytes(),
+                             (self.module/'bin'/Path(path).name).read_bytes())
+        self.assertTrue(os.access(self.module/'scripts/settings-event.sh', os.X_OK))
+        self.assertFalse((self.module/'system/bin/aparam').exists())
         self.assertEqual(self.utility.read_bytes(), STOCK)
 
     def test_karat_fresh_and_already_corrected_overlay(self):
         for _ in range(2):
             result = self.install(TEST_DEVICE='karat')
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((self.module/'system/app').exists())
+            self.assertFalse((self.module/'system/vendor').exists())
             overlay = self.module/'system/bin/aparam'
             self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), FIXED)
             self.assertEqual(overlay.stat().st_mode & 0o777, 0o755)

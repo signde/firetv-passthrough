@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8 (experimental)
+
+- Adds a Picture filters menu for Cube 3. You can adjust deblocking, temporal noise reduction, sharpening and edge smoothing. Fire OS keeps its defaults until you change a filter. Thanks to en6ads for testing these controls.
+
+- Adds a Fire TV AV launcher tile on Cube 3 for MVC, AC-4 and an optional switch to hide the missing-remote prompt at startup. All three default to off. Magisk Action opens the same screen. Thanks to Javs for the remote-prompt switch.
+
+- Corrects the playback position for app-packed Dolby Digital and Dolby Digital Plus on Cube 3. This keeps Kodi’s IEC packer in sync after seeks and pauses with audio delay supervision enabled. DTS core, DTS-HD and TrueHD are unchanged. Thanks to Javs for the original position tracker.
+
 ## 0.2.7 (experimental)
 
 - Adds **Hide AC-4 decoder** for Fire TV Cube 3. It defaults to off. To enable it, open the module’s **Action** menu in Magisk, press **Right**, then reboot. Press **Left** in the menu for the separate MVC setting.

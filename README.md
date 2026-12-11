@@ -33,11 +33,89 @@ restores the formats advertised by the connected TV or receiver. It checks Andro
 cached HDMI profiles when it attaches to the audio service and preserves the saved
 surround preferences.
 
+## Fire TV AV app
+
+On Cube 3, the module installs **Fire TV AV** automatically. Open it from your
+launcher or select **Action** in Magisk. Both open the same screen, replacing
+the old Left and Right shortcuts. If you use a custom Apps row in Projectivy,
+add **Fire TV AV** to that row. Use the D-pad to highlight a setting and press
+Select to change it.
+
+The app shows your saved choices and their current status. It needs no root
+grant. Updates preserve your choices. The Stick 4K Max 2 uses the audio
+features without installing the app.
+
+**Hide missing-remote prompt** is off by default. Turn it on before restarting a
+Cube you use without a Fire TV remote. Fire OS skips the automatic pairing
+prompt at startup. You can still pair a remote from Fire TV Settings. Turning
+the option off restores the previous Fire OS setting. Disabling or removing
+the module and rebooting also restores normal startup behavior. Credit to Javs
+for identifying the Fire OS property in [Tesseract VP](https://www.avsforum.com/posts/65052569/).
+
+You can also set `HIDE_REMOTE_PROMPT=1` in
+`/data/adb/modules/firetv_passthrough/config.sh` over ADB and reboot.
+Set it back to `0` and reboot to restore the automatic prompt.
+
+## Picture filters
+
+On Cube 3, open **Fire TV AV → Picture filters**. These choices affect
+players that use the Cube’s Amlogic video processing. The module leaves each
+filter alone until you change it. **Restore picture defaults** resets only these
+four choices. Restart playback after a reset.
+
+| Filter | Fire OS default on PS7718.5826N | What to look for |
+| --- | --- | --- |
+| Deblocking | On | Reduces block artifacts. Restart playback after turning it off. |
+| Temporal noise filter | Off | Reduces noise across frames. Restart playback after changing it. |
+| Sharpening | Off | Boosts fine edges when the Cube upscales video. |
+| Edge smoothing | On | Reduces jagged edges and ringing when the Cube upscales video. |
+
+Try a 720p or 1080p video with 4K output to compare the scaler settings.
+Changes can be subtle. The app checks the two noise filter parameters and
+shows saved choices for the scaler. Fire OS can reprogram the scaler when
+the video mode changes. The module reapplies your changes at startup and
+doesn't continually rewrite them during playback.
+
+Thanks to [en6ads](https://xdaforums.com/posts/90854014/) for identifying and
+testing these controls in Wholphin.
+
+<details>
+<summary>Two temporary playback tests over ADB</summary>
+
+On the Cube, run one pair at a time from a root shell while a video plays.
+The driver can reset these controls at the next playback start. The main switch
+also changes individual noise filter bits, so restart playback after testing to
+restore your selected filters.
+
+```sh
+nr=/sys/devices/platform/multi-di/deinterlace/di0/nr_debug
+# Turn off the combined noise reduction stage, then turn it back on.
+echo disable > "$nr"
+echo enable > "$nr"
+
+# Compare half the picture, then stop the demo.
+echo "demo enable" > "$nr"
+echo "demo disable" > "$nr"
+```
+
+</details>
+
 ## Hide AC-4 decoder
 
-On a Cube 3, open **Magisk → Modules → Fire TV AV → Action**. Press **Right**
-on the remote to toggle **Hide AC-4 decoder**, then reboot. The menu shows the
-saved setting. It defaults to **OFF** and survives module updates.
+In **Fire TV AV**, select **Hide AC-4 decoder**, then reboot. The app
+shows **Reboot to apply** when the saved choice differs from the codec list.
+This setting defaults to off.
+
+To set it directly from your computer, run **one** of these ADB commands,
+then run `adb reboot` to apply the change.
+
+```sh
+# Hide the AC-4 decoder
+adb shell "su -c 'sed -i s/^HIDE_AC4_DECODER=0/HIDE_AC4_DECODER=1/ /data/adb/modules/firetv_passthrough/config.sh'"
+
+# Restore the AC-4 decoder (default)
+adb shell "su -c 'sed -i s/^HIDE_AC4_DECODER=1/HIDE_AC4_DECODER=0/ /data/adb/modules/firetv_passthrough/config.sh'"
+```
 
 When enabled, Fire TV AV hides the decoder from apps and removes AC-4 from the
 reported HDMI formats. Let the module finish starting before opening Peacock.
@@ -60,8 +138,8 @@ alone, set `ENABLE_FEL=0` in `/data/adb/modules/firetv_passthrough/config.sh` an
 
 MVC 3D is **off by default**. Leave it off for audio passthrough and Dolby Vision FEL/MEL.
 For frame-packed Blu-ray 3D playback, use a Cube 3 running **PS7718.5826N**, a
-3D-capable HDMI chain and a compatible player. In **Magisk → Modules → Fire TV AV**,
-open **Action** and press **Left** on the remote to toggle MVC. Updates preserve your choice. In Wholphin FEL,
+3D-capable HDMI chain and a compatible player. In **Fire TV AV**,
+select **Blu-ray 3D (MVC)**. The app shows whether the helper is running or unavailable. In Wholphin FEL,
 enable **Blu-ray 3D (MVC) frame packing** in the experimental settings and Direct Play
 an MVC MKV with ExoPlayer. [MVC player interface](docs/MVC3D-INTERFACE.md)
 
@@ -76,7 +154,10 @@ checks the device and its audio libraries. On Karat it also checks the audio uti
 FEL requires a matching Fire OS build, kernel, and Dolby driver. The TrueHD and
 microphone/DSP corrections check the audio libraries separately. Both corrections
 have been playback-tested on the builds marked **Yes** in the FEL column. Static
-review in the audio column covers basic passthrough only.
+review in the audio column covers basic passthrough only. The DD/DD+ IEC
+position fix uses the same stream interface across all three supported Cube 3
+audio HAL profiles. We tested DD and DD+ playback, seeking, and pause/resume on
+PS7702.4965N and PS7718.5826N, with DTS core as a control.
 
 | Fire OS | Build(s) | Audio passthrough | Dolby Vision FEL |
 | --- | --- | --- | --- |
@@ -100,7 +181,7 @@ review in the audio column covers basic passthrough only.
 
 ### Stick 4K Max 2 / Karat
 
-Karat supports audio passthrough only. Build `RS8185.3879N` is unreviewed.
+Karat supports audio passthrough only. The module handles it automatically and skips the Fire TV AV app on this device. Build `RS8185.3879N` is unreviewed.
 
 | Fire OS | Build(s) | Audio passthrough |
 | --- | --- | --- |
@@ -149,10 +230,12 @@ and restart Kodi FEL.
 </advancedsettings>
 ```
 
-Delay supervision helps audio recover after pauses and seeks, sometimes with brief
-dropouts. Multichannel float enables higher-precision PCM. If DD+ drifts with the
-Kodi IEC packer, try the Android system (RAW) packer. Start with zero player audio
-offset when checking TrueHD sync. Recheck passthrough settings after restoring a Kodi backup.
+Select **AudioTrack (IEC), Kodi IEC packer** for passthrough. Starting with
+v0.2.8 on supported Cube 3 firmware, Fire TV AV corrects the position reported during Dolby Digital and
+Dolby Digital Plus IEC playback so delay supervision can recover after seeks
+and pauses. DTS core uses the original position. Multichannel float enables
+higher-precision PCM. Start with zero player audio offset when checking TrueHD
+sync. Recheck passthrough settings after restoring a Kodi backup.
 
 ## App results
 

@@ -35,6 +35,7 @@ function fail(message) { if(!error) {error=message;event('trial-error',{message}
 retainGazelleBypass(hal, hooks, () => armed && !closing, event);
 correctGazelleDspReference(hal, hooks, () => armed && !closing, event);
 correctGazelleTruehd(hal, hooks, () => armed && !closing, event);
+const activeIecStreams = installDolbyIecPosition(hal, hooks, event);
 function aligned(input,n) {
   if(n<10)return false;
   const h=new Uint8Array(input.readByteArray(10));
@@ -298,7 +299,7 @@ rpc.exports={
   disarm() {armed=false;closing=true;event('disarmed');},
   status() {return {armed,started,error,streams:streams.size,encoders:handles.size,timings:timings.size,trialCount,totalInput,totalOutput,totalDriver};},
   dispose() {
-    if(streams.size || handles.size || opening.size || timings.size) throw new Error('Stop playback before removing trial hooks');
+    if(activeIecStreams() || streams.size || handles.size || opening.size || timings.size) throw new Error('Stop playback before removing trial hooks');
     armed=false;for(const h of hooks)h.detach();Interceptor.revert(processAddress);Interceptor.flush();
     // Native code/storage remain rooted until script unload.
     event('disposed');

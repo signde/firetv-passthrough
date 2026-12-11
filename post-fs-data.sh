@@ -10,6 +10,10 @@ MODDIR=${0%/*}
 if [ "${HIDE_AC4_DECODER:-0}" = 1 ] && [ "$(getprop ro.product.device)" = gazelle ]; then
     sh "$MODDIR/scripts/hide-ac4.sh" || log -t FireTVAV "Could not hide the AC-4 decoder"
 fi
+if [ "${HIDE_REMOTE_PROMPT:-0}" = 1 ] && [ "$(getprop ro.product.device)" = gazelle ]; then
+    . "$MODDIR/scripts/remote-prompt.sh"
+    remote_apply 1 || log -t FireTVAV "Could not suppress the automatic remote prompt"
+fi
 [ "$ENABLE_MVC3D" = 1 ] && [ -f "$MODDIR/sepolicy.rule" ] || exit 0
 # already in the policy (Magisk applied sepolicy.rule)
 (echo -n "u:object_r:firetv_mvc3d_device:s0" > /sys/fs/selinux/context) 2>/dev/null && exit 0

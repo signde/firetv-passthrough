@@ -13,6 +13,8 @@ assert b'SKIPMOUNT=true' not in files['customize.sh']
 assert b'id=firetv_passthrough\n' in files['module.prop']
 manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
+for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING'):
+    assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 for name in ('README.md', 'customize.sh'):
     assert name in files, f'Missing archive file: {name}'
     assert name not in manifest, f'Magisk removes {name}'
@@ -26,6 +28,8 @@ assert valid(files), 'Post-install payload verification failed'
 for name in ('service.sh', 'runtime.js', 'bin/frida-inject', 'verify-firmware.sh',
              'runtime-karat.js', 'bin/karat-audio-profiles.dex', 'src/KaratAudioProfiles.java',
              'src/karat-audio-profiles.sha256', 'src/karat-mode.js', 'src/karat-capabilities.js',
+             'bin/libfiretvav_iecpos.so', 'src/iec-position/iecpos.c', 'src/iec-position/stream.c',
+             'src/gazelle-iec-position.js', 'licenses/tesseract-iec-position-MIT.txt',
              'bin/gazelle-hdmi-profiles.dex', 'src/karat.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'module.prop',
              'scripts/dolby-service.sh', 'scripts/dts-service.sh',
              'video/service.sh', 'video/fel-service.sh', 'video/build-inputs.json',
@@ -38,6 +42,8 @@ for name in ('service.sh', 'runtime.js', 'bin/frida-inject', 'verify-firmware.sh
 assert 'third_party/frida/README.md' in manifest, 'Nested documentation should remain covered'
 print('PASS: Magisk cleanup survives; modified service, agent and injector fail verification')
 
+assert b'installDolbyIecPosition(hal, hooks' in files['runtime.js']
+assert b'libfiretvav_iecpos.so' not in files['runtime-karat.js']
 assert b'correctGazelleDspReference(hal, hooks' in files['runtime.js']
 assert b'correctGazelleDspReference' not in files['runtime-karat.js']
 
@@ -54,12 +60,27 @@ for name in files:
     assert name not in ('uninstall.sh', 'video/classes.dex', 'video/guard-template.js', 'video/supervise.sh'), name
 print('PASS: audio/FEL package excludes the HDR controller and display-switching payloads')
 
-# The Action menu controls MVC and AC-4 independently.
-action = files['action.sh']
-assert b'ENABLE_MVC3D' in action and b'HIDE_AC4_DECODER' in action
-for forbidden in (b'supervise', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
-    assert forbidden not in action, forbidden
-print('PASS: the Action menu offers MVC and AC-4')
+# The APK is a regular system app bundled only on the Cube. Its bridge accepts
+# a fixed vocabulary and reads preferences through the root-only provider.
+assert b'package="net.signde.firetvav"' in files['settings-app/AndroidManifest.xml']
+assert b'android:authorities="net.signde.firetvav.bridge"' in files['settings-app/AndroidManifest.xml']
+assert b'net.signde.firetvav/.SettingsActivity' in files['action.sh']
+assert b'pkg=net.signde.firetvav\n' in files['scripts/settings-watch.sh']
+assert b'/system/app/FireTVAV/FireTVAV.apk' in files['scripts/settings-watch.sh']
+assert b'content://net.signde.firetvav.bridge' in files['scripts/settings-event.sh']
+assert b'getevent' not in files['action.sh']
+assert b'HIDE_REMOTE_PROMPT=0' in files['config.sh']
+assert 'scripts/picture.sh' in manifest
+assert b'pq_boot' in files['scripts/settings-watch.sh']
+assert b'nr_debug' not in files['scripts/picture.sh']
+assert b'/amvecm/reg' not in files['scripts/picture.sh']
+assert 'bin/FireTVAV.apk' in manifest
+for line in files['settings-app/build.sha256'].decode().splitlines():
+    digest, name = line.split()
+    assert hashlib.sha256(files[name]).hexdigest() == digest, name
+assert b'if (Binder.getCallingUid() != 0)' in files['settings-app/src/net/signde/firetvav/SettingsBridge.java']
+assert b'resetprop -n' in files['scripts/remote-prompt.sh']
+print('PASS: settings APK, boot default and root-only settings bridge')
 
 # Boot options are independent and leave the display alone.
 early = files['post-fs-data.sh']

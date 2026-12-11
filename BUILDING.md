@@ -19,7 +19,7 @@ version string. Runtime guards still check the exact reviewed kernel/sites.
 ```sh
 GAZELLE_WORK=/path/to/prepared/work ./build-video.sh
 python3 build.py --fetch-runtime
-python3 tests/package.py dist/firetv-av-v0.2.7.zip
+python3 tests/package.py dist/firetv-av-v0.2.8.zip
 ```
 
 After the first build, `python3 build.py` reuses the hash-verified Frida runtime.
@@ -43,7 +43,22 @@ This regenerates the source/DEX hash manifest checked by `build.py`.
 
 ## Distribution
 
-Magisk ZIPs do not use the Kodi APK signing key. Publish the ZIP and its SHA-256,
-matching project source, and the required Frida source/notices companion archive.
+Run `python3 tools/build_source_bundle.py` to build the Frida source and notices
+archive. Publish the module ZIP, the companion archive, both SHA-256 files and
+the matching project source. The signed Fire TV AV app ships inside the ZIP.
 The ZIP includes the FEL helper source and persistent-payload integrity manifest.
 Keep private APK signing material outside this repository.
+
+## Cube 3 Dolby IEC audio helper
+
+Run `tools/build-iec-position.sh` with `ANDROID_NDK_HOME` set to Android NDK r28c to rebuild
+`bin/libfiretvav_iecpos.so`. The helper uses the ARM32 Android 9 audio stream interface.
+Run the position tests on the host with `cc -Isrc/iec-position tests/iecpos_test.c src/iec-position/iecpos.c -o /tmp/ftav-iec-test && /tmp/ftav-iec-test`.
+
+## Fire TV AV app
+
+The module packages the signed APK in `bin/FireTVAV.apk`. To rebuild,
+set `ANDROID_HOME` to a local Android SDK with platform 34 and Build Tools 34.0.0.
+Use JDK 17. Set `FTAV_KEYSTORE`, `FTAV_KEY_ALIAS`, and `FTAV_PASSWORD_FILE` for
+your signing key, then run `tools/build-settings.sh`. The script verifies the APK
+and updates its source and payload hashes. Use the same signing key for upgrades.

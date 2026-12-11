@@ -1,0 +1,23 @@
+#!/system/bin/sh
+MODDIR=$1
+pkg=net.signde.firetvav
+dir=/data/user/0/$pkg
+# The APK is mounted by Magisk. A different app cannot claim this channel.
+while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
+(
+    . "$MODDIR/config.sh" || exit 1
+    . "$MODDIR/video/verify-device.sh"
+    . "$MODDIR/scripts/picture.sh"
+    pq_init
+    pq_boot
+)
+[ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
+# Reattach if Android replaces the app data directory (for example, Clear data).
+while :; do
+    while [ ! -d "$dir" ]; do sleep 2; done
+    /data/adb/magisk/busybox inotifyd "$MODDIR/scripts/settings-event.sh" "$dir:w" &
+    watcher=$!
+    trap 'kill "$watcher" 2>/dev/null; exit 0' TERM INT HUP
+    wait "$watcher"
+    sleep 2
+done

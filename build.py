@@ -95,7 +95,19 @@ def main():
         if not (ROOT/required).is_file():
             parser.error('Run build-video.sh first: missing '+required)
     subprocess.run(['python3', str(ROOT/'video-build-inputs.py'), 'check'], check=True)
+    names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'src/iec-position').glob('*.[ch]'))]
+    manifest = ROOT/'src/iec-position/build.sha256'
+    for line in manifest.read_text().splitlines():
+        digest, rel = line.split()
+        require_hash((ROOT/rel).read_bytes(), digest, rel)
+    names += ['src/iec-position/build.sha256', 'bin/libfiretvav_iecpos.so', 'src/gazelle-iec-position.js', 'tools/build-iec-position.sh']
     names += ['video-build-inputs.py', 'BUILDING.md', 'docs/FEL-INTERFACE.md', 'docs/MVC3D-INTERFACE.md']
+    settings_manifest = ROOT/'settings-app/build.sha256'
+    for line in settings_manifest.read_text().splitlines():
+        digest, rel = line.split()
+        require_hash((ROOT/rel).read_bytes(), digest, rel)
+        names.append(rel)
+    names.append('settings-app/build.sha256')
     stage = stage_files(names)
     for pattern, count, script, output in (
         ('ps*.sha256', 4, 'agent.js', 'runtime.js'),
@@ -108,6 +120,7 @@ def main():
         source = 'try {\nconst EXPECTED_FIRMWARE_PROFILES=' + json.dumps(expected) + ';\n'
         source += 'const NATIVE_SOURCE=' + json.dumps((ROOT/'src/native.c').read_text()) + ';\n'
         if script == 'agent.js':
+            source += (ROOT/'src/gazelle-iec-position.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-mode.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-dsp.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-truehd.js').read_text() + '\n'

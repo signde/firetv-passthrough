@@ -53,3 +53,13 @@ and retain GPL-2.0-or-later licensing. Their complete corresponding helper sourc
 are under src/fel. They build against Amazon's matching Gazelle Linux 5.4.125
 source, configuration and symbol versions. No stock kernel image or proprietary
 Dolby binary is bundled.
+
+## Cube 3 audio and video controls
+
+Thanks to [en6ads](https://xdaforums.com/posts/90854014/) for identifying and testing the picture filter controls.
+
+The Cube 3 Dolby IEC position tracker and Android HAL interface declarations
+are adapted from Broken Light (Javs), [Tesseract VP audio, commit 25ea3a5](https://github.com/Javbomb/tesseract-vp/tree/25ea3a5c86031859611860ee2b25558473252204/audio).
+See [the MIT license](licenses/tesseract-iec-position-MIT.txt).
+
+The optional Cube 3 remote-prompt control uses the Fire OS property identified by Javs in [Tesseract VP](https://www.avsforum.com/posts/65052569/). Fire TV AV implements the switch independently.
