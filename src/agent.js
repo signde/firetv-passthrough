@@ -35,6 +35,7 @@ function fail(message) { if(!error) {error=message;event('trial-error',{message}
 retainGazelleBypass(hal, hooks, () => armed && !closing, event);
 correctGazelleDspReference(hal, hooks, () => armed && !closing, event);
 correctGazelleTruehd(hal, hooks, () => armed && !closing, event);
+guardGazelleHiresPorts(hal, hooks, () => armed && !closing, event);
 const activeIecStreams = installDolbyIecPosition(hal, hooks, event);
 function aligned(input,n) {
   if(n<10)return false;

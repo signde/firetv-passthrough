@@ -152,16 +152,28 @@ On PS7718.5826N with a Denon AVR-X3900H:
   source bit for bit: 16-bit stereo at 44.1 kHz, 16-bit and float 5.1 at 48 kHz,
   and 16-bit 7.1 at 44.1 kHz. 7.1 is reordered to the HDMI channel order.
 
+Fire OS's hi-res renderer also takes Android's mixer output (system sounds and apps
+that play through the mixer) while a stream plays on it. When that stream closed
+while the mixer was playing, Fire OS's audio HAL freed the mixer's renderer buffer
+while the mixer still waited on it, and all mixer audio stopped until the audio HAL
+restarted. The module's runtime skips that release while the mixer is writing, and
+the mixer releases the buffer itself on its next write. The runtime does this
+whether or not bit-exact PCM is on, because multichannel PCM uses the same renderer.
+On PS7718.5826N, a test app's 16-bit tone through the mixer kept playing after float
+streams on the hi-res path closed. Without this, it stopped at the first close.
+
 Limitations:
 
 - Fire OS fades in the first 1536 frames (about 35 ms) each time the output opens.
 - Only apps that write through Android's Java `AudioTrack` are converted. 16-bit
   stereo from OpenSL ES or AAudio still goes through the mixer.
 - Apps read the setting when they start: restart them, or reboot, after changing it.
+- While system sounds or other mixer audio play, Fire OS mixes them into the hi-res
+  output.
 - Lip sync was correct in YouTube, BBC iPlayer and Wholphin (a stereo AAC sync
   test), which write float and take this path without the library, and in VRT MAX,
   whose 16-bit audio the library converts. Not tested: samples while an app changes
-  its own volume or while system sounds play.
+  its own volume.
 
 ## Dolby Vision FEL
 

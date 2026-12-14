@@ -34,7 +34,7 @@ for name in ('service.sh', 'runtime.js', 'bin/frida-inject', 'verify-firmware.sh
              'bin/libfiretvav_iecpos.so', 'src/iec-position/iecpos.c', 'src/iec-position/stream.c',
              'src/gazelle-iec-position.js', 'licenses/tesseract-iec-position-MIT.txt',
              'bin/libfiretvav_pcmfloat.so', 'src/pcm-float/pcm_float.cpp', 'src/pcm-float/zygisk.hpp',
-             'bin/gazelle-hdmi-profiles.dex', 'src/karat.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'module.prop',
+             'bin/gazelle-hdmi-profiles.dex', 'src/karat.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'src/gazelle-hires-ports.js', 'module.prop',
              'scripts/dolby-service.sh', 'scripts/dts-service.sh',
              'video/service.sh', 'video/fel-service.sh', 'video/build-inputs.json',
              'video/fel/ps7702/dvfel.ko', 'video/fel/ps7713/dvfel.ko', 'video/fel/ps7714_5503/dvfel.ko', 'video/fel/ps7714_5506/dvfel.ko', 'video/fel/ps7714_5507/dvfel.ko', 'video/fel/ps7715/dvfel.ko', 'video/fel/ps7712/dvfel.ko', 'video/fel/ps7711/dvfel.ko', 'video/fel/ps7717/dvfel.ko', 'video/fel/ps7717_5746/dvfel.ko', 'video/fel/ps7718/dvfel.ko',
@@ -103,6 +103,8 @@ print('PASS: early boot options leave display and player settings alone')
 
 assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]
 assert b"correctGazelleTruehd" not in files["runtime-karat.js"]
+assert b"guardGazelleHiresPorts(hal, hooks" in files["runtime.js"]
+assert b"guardGazelleHiresPorts" not in files["runtime-karat.js"]
 
 for line in files['src/karat-audio-profiles.sha256'].decode().splitlines():
     digest, name = line.split()

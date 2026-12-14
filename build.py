@@ -84,7 +84,7 @@ def main():
              'tools/build-karat-audio-profiles.py', 'src/karat-mode.js', 'src/karat-capabilities.js',
              'bin/gazelle-hdmi-profiles.dex', 'src/GazelleHdmiProfiles.java', 'tools/build-gazelle-hdmi-profiles.sh', 'module.prop', 'service.sh', 'post-fs-data.sh', 'customize.sh', 'action.sh', 'README.md', 'config.sh',
              'verify-firmware.sh', 'src/native.c',
-             'src/agent.js', 'src/karat.js', 'src/gazelle-mode.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'LICENSE', 'NOTICE.md', 'CHANGELOG.md', 'build.py', 'build-video.sh']
+             'src/agent.js', 'src/karat.js', 'src/gazelle-mode.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'src/gazelle-hires-ports.js', 'LICENSE', 'NOTICE.md', 'CHANGELOG.md', 'build.py', 'build-video.sh']
     names += [p.relative_to(ROOT).as_posix() for directory in ('firmware', 'licenses', 'third_party', 'scripts', 'video', 'src/fel', 'src/mvc3d')
               for p in sorted((ROOT/directory).rglob('*')) if p.is_file() and 'node_modules' not in p.parts and '__pycache__' not in p.parts and not any(part.startswith('.') for part in p.relative_to(ROOT).parts) and not ('src' in p.relative_to(ROOT).parts and p.suffix == '.ko') and p.suffix not in ('.pyc', '.pyo', '.o', '.cmd', '.mod') and p.name not in ('Module.symvers', 'modules.order', 'dvfel.mod.c', 'mvc3d.mod.c', 'gazelle_link.mod.c')]
     # Leftover HDR experiments must not enter the audio/FEL package.
@@ -129,6 +129,7 @@ def main():
             source += (ROOT/'src/gazelle-mode.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-dsp.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-truehd.js').read_text() + '\n'
+            source += (ROOT/'src/gazelle-hires-ports.js').read_text() + '\n'
         else:
             source += (ROOT/'src/karat-mode.js').read_text() + '\n'
             source += (ROOT/'src/karat-capabilities.js').read_text() + '\n'
