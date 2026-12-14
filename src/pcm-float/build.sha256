@@ -1,0 +1,4 @@
+6e36d707b62bf92bedbf586bf06acc7a51c45e8a11977ead2410f53e2ce8a379  src/pcm-float/pcm_float.cpp
+8f4a3d33926275b73844f1ba76a3a1e46316f0057a187319c0044e715fc18ec0  src/pcm-float/zygisk.hpp
+580be0f9b597041d5f6ea4d4a18bbd0b8174ed886f45caccb31331627eac5cd3  bin/libfiretvav_pcmfloat.so
+17008d66ff3f54d1b3d5b0fdf8756ee482e278ab271a30d2c52f541feee80613  tools/build-pcm-float.sh

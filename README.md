@@ -121,6 +121,48 @@ When enabled, Fire TV AV hides the decoder from apps and removes AC-4 from the
 reported HDMI formats. Let the module finish starting before opening Peacock.
 Peacock can then select DD+ Atmos on programs that offer it.
 
+## Bit-exact PCM
+
+Cube 3 only. This setting defaults to off. Turn on **Zygisk** in the Magisk app's
+settings first, then run **one** of these ADB commands and run `adb reboot`.
+
+```sh
+# Turn on bit-exact PCM
+adb shell "su -c 'sed -i s/^ENABLE_BITEXACT_PCM=0/ENABLE_BITEXACT_PCM=1/ /data/adb/modules/firetv_passthrough/config.sh'"
+
+# Turn off bit-exact PCM (default)
+adb shell "su -c 'sed -i s/^ENABLE_BITEXACT_PCM=1/ENABLE_BITEXACT_PCM=0/ /data/adb/modules/firetv_passthrough/config.sh'"
+```
+
+When enabled, the module turns on Fire OS's hi-res PCM path (`highresaudio.enable`).
+Fire OS then sends float, 32-bit and above-48 kHz PCM from apps to HDMI at the
+stream's own rate, without Android's mixer. 16-bit and float multichannel PCM
+take this path too. 16-bit stereo does not: Android's mixer resamples 44.1 kHz to
+48 kHz.
+A Zygisk library therefore opens apps' 16-bit stereo media tracks at 44.1 and
+48 kHz as float and converts each write, which is exact.
+
+On PS7718.5826N with a Denon AVR-X3900H:
+
+- 16-bit stereo DTS-in-PCM test streams written by an app through Android's
+  `AudioTrack` decoded as DTS on the receiver: DTS-CD at 44.1 kHz and IEC 61937
+  at 48 kHz. With the hi-res path off, the same 44.1 kHz stream played as 16-bit
+  was resampled to 48 kHz and not decoded.
+- Captures of the data Fire OS's hi-res renderer writes to ALSA matched the
+  source bit for bit: 16-bit stereo at 44.1 kHz, 16-bit and float 5.1 at 48 kHz,
+  and 16-bit 7.1 at 44.1 kHz. 7.1 is reordered to the HDMI channel order.
+
+Limitations:
+
+- Fire OS fades in the first 1536 frames (about 35 ms) each time the output opens.
+- Only apps that write through Android's Java `AudioTrack` are converted. 16-bit
+  stereo from OpenSL ES or AAudio still goes through the mixer.
+- Apps read the setting when they start: restart them, or reboot, after changing it.
+- Lip sync was correct in YouTube, BBC iPlayer and Wholphin (a stereo AAC sync
+  test), which write float and take this path without the library, and in VRT MAX,
+  whose 16-bit audio the library converts. Not tested: samples while an app changes
+  its own volume or while system sounds play.
+
 ## Dolby Vision FEL
 
 On Cube 3, a compatible player supplies both layers of the Profile 7 stream. The Cube

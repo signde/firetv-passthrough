@@ -15,6 +15,9 @@ manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
 for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING'):
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
+# Bit-exact PCM is off by default and kept across updates.
+assert b'ENABLE_BITEXACT_PCM=0' in files['config.sh'] and b'ENABLE_BITEXACT_PCM' in files['customize.sh']
+assert b'zygisk/armeabi-v7a.so' in files['customize.sh']
 for name in ('README.md', 'customize.sh'):
     assert name in files, f'Missing archive file: {name}'
     assert name not in manifest, f'Magisk removes {name}'
@@ -30,6 +33,7 @@ for name in ('service.sh', 'runtime.js', 'bin/frida-inject', 'verify-firmware.sh
              'src/karat-audio-profiles.sha256', 'src/karat-mode.js', 'src/karat-capabilities.js',
              'bin/libfiretvav_iecpos.so', 'src/iec-position/iecpos.c', 'src/iec-position/stream.c',
              'src/gazelle-iec-position.js', 'licenses/tesseract-iec-position-MIT.txt',
+             'bin/libfiretvav_pcmfloat.so', 'src/pcm-float/pcm_float.cpp', 'src/pcm-float/zygisk.hpp',
              'bin/gazelle-hdmi-profiles.dex', 'src/karat.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'module.prop',
              'scripts/dolby-service.sh', 'scripts/dts-service.sh',
              'video/service.sh', 'video/fel-service.sh', 'video/build-inputs.json',
@@ -75,6 +79,13 @@ assert b'pq_boot' in files['scripts/settings-watch.sh']
 assert b'nr_debug' not in files['scripts/picture.sh']
 assert b'/amvecm/reg' not in files['scripts/picture.sh']
 assert 'bin/FireTVAV.apk' in manifest
+# Bit-exact PCM: installed only on the Cube by customize.sh, enabled at boot, its build pinned.
+assert not any(name.startswith('zygisk/') for name in files), 'customize.sh installs the Zygisk library'
+assert b'scripts/bitexact-pcm.sh' in files['post-fs-data.sh'] and 'scripts/bitexact-pcm.sh' in manifest
+assert b'resetprop -n highresaudio.enable 1' in files['scripts/bitexact-pcm.sh']
+for line in files['src/pcm-float/build.sha256'].decode().splitlines():
+    digest, name = line.split()
+    assert hashlib.sha256(files[name]).hexdigest() == digest, name
 for line in files['settings-app/build.sha256'].decode().splitlines():
     digest, name = line.split()
     assert hashlib.sha256(files[name]).hexdigest() == digest, name

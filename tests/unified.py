@@ -40,7 +40,7 @@ class Unified(unittest.TestCase):
             dest.write_bytes((ROOT/name).read_bytes())
         (self.module/'bin').mkdir()
         (self.module/'bin/frida-inject').write_text('test-runtime')
-        for payload in ('FireTVAV.apk', 'libfiretvav_iecpos.so'):
+        for payload in ('FireTVAV.apk', 'libfiretvav_iecpos.so', 'libfiretvav_pcmfloat.so'):
             (self.module/'bin'/payload).write_bytes(b'test-' + payload.encode())
         (self.module/'verify-firmware.sh').write_text('''
 verify_firmware() { FIRMWARE_PROFILE=test-profile; [ "${TEST_VERIFY:-yes}" = yes ]; }
@@ -181,12 +181,37 @@ flock() { return 0; }
         self.assertFalse((self.module/'policy-called').exists())
         self.assertFalse((self.module/'video/mvc3d-policy.txt').exists())
 
+    def test_post_fs_data_bitexact_pcm_only_when_on_and_on_cube(self):
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        (self.module/'scripts/bitexact-pcm.sh').write_bytes((ROOT/'scripts/bitexact-pcm.sh').read_bytes())
+        stub = self.base/'stub'
+        stub.mkdir()
+        for name, body in (
+                ('resetprop', 'echo "$*" >> "$MODPATH/resetprop-calls"\n'
+                              '[ "$2" != highresaudio.enable ] || echo "$3" > "$MODPATH/hires-prop"\n'),
+                ('getprop', '[ "$1" != highresaudio.enable ] || cat "$MODPATH/hires-prop" 2>/dev/null\n'),
+                ('log', 'echo "log $*" >> "$MODPATH/log-calls"\n')):
+            (stub/name).write_text('#!/bin/sh\n' + body)
+            (stub/name).chmod(0o755)
+        for device, value, expected in (('gazelle', 1, '-n highresaudio.enable 1\n'),
+                                        ('gazelle', 0, None), ('karat', 1, None)):
+            (self.module/'resetprop-calls').unlink(missing_ok=True)
+            (self.module/'config.sh').write_text(f'ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_BITEXACT_PCM={value}\n')
+            result = self.run_shell('. "$MODPATH/post-fs-data.sh"', PATH=f'{stub}:{os.environ["PATH"]}',
+                                    TEST_DEVICE=device)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = self.module/'resetprop-calls'
+            self.assertEqual(calls.read_text() if calls.exists() else None, expected, (device, value))
+        self.assertFalse((self.module/'log-calls').exists())
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         for path in ('app/FireTVAV/FireTVAV.apk', 'vendor/lib/libfiretvav_iecpos.so'):
             self.assertEqual((self.module/'system'/path).read_bytes(),
                              (self.module/'bin'/Path(path).name).read_bytes())
+        self.assertEqual((self.module/'zygisk/armeabi-v7a.so').read_bytes(),
+                         (self.module/'bin/libfiretvav_pcmfloat.so').read_bytes())
         self.assertTrue(os.access(self.module/'scripts/settings-event.sh', os.X_OK))
         self.assertFalse((self.module/'system/bin/aparam').exists())
         self.assertEqual(self.utility.read_bytes(), STOCK)
@@ -197,6 +222,7 @@ flock() { return 0; }
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((self.module/'system/app').exists())
             self.assertFalse((self.module/'system/vendor').exists())
+            self.assertFalse((self.module/'zygisk').exists())
             overlay = self.module/'system/bin/aparam'
             self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), FIXED)
             self.assertEqual(overlay.stat().st_mode & 0o777, 0o755)

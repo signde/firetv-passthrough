@@ -13,6 +13,10 @@ case "$(getprop ro.product.device)" in
         mkdir -p "$MODPATH/system/vendor/lib" &&
             cp "$MODPATH/bin/libfiretvav_iecpos.so" "$MODPATH/system/vendor/lib/" ||
             abort "Cannot install the Dolby IEC audio helper."
+        # Loaded by Zygisk in each app; it unloads itself unless ENABLE_BITEXACT_PCM=1.
+        mkdir -p "$MODPATH/zygisk" &&
+            cp "$MODPATH/bin/libfiretvav_pcmfloat.so" "$MODPATH/zygisk/armeabi-v7a.so" ||
+            abort "Cannot install the bit-exact PCM helper."
         ;;
     karat)
         mkdir -p "$MODPATH/system/bin" || abort "Cannot create utility overlay."
@@ -36,7 +40,7 @@ fi
 old=/data/adb/modules/$(sed -n 's/^id=//p' "$MODPATH/module.prop")/config.sh
 if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
     for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER HIDE_REMOTE_PROMPT \
-             DISABLE_DEBLOCKING ENABLE_TEMPORAL_NR ENABLE_SHARPENING DISABLE_EDGE_SMOOTHING; do
+             ENABLE_BITEXACT_PCM DISABLE_DEBLOCKING ENABLE_TEMPORAL_NR ENABLE_SHARPENING DISABLE_EDGE_SMOOTHING; do
         v=$(sed -n "s/^$k=\([01]\)\$/\1/p" "$old" | tail -n 1)
         [ -z "$v" ] || sed -i "s/^$k=.*/$k=$v/" "$MODPATH/config.sh" || abort "Cannot keep the settings."
     done

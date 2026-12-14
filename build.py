@@ -101,6 +101,11 @@ def main():
         digest, rel = line.split()
         require_hash((ROOT/rel).read_bytes(), digest, rel)
     names += ['src/iec-position/build.sha256', 'bin/libfiretvav_iecpos.so', 'src/gazelle-iec-position.js', 'tools/build-iec-position.sh']
+    names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'src/pcm-float').glob('*.[ch]pp'))]
+    for line in (ROOT/'src/pcm-float/build.sha256').read_text().splitlines():
+        digest, rel = line.split()
+        require_hash((ROOT/rel).read_bytes(), digest, rel)
+    names += ['src/pcm-float/build.sha256', 'bin/libfiretvav_pcmfloat.so', 'tools/build-pcm-float.sh']
     names += ['video-build-inputs.py', 'BUILDING.md', 'docs/FEL-INTERFACE.md', 'docs/MVC3D-INTERFACE.md']
     settings_manifest = ROOT/'settings-app/build.sha256'
     for line in settings_manifest.read_text().splitlines():

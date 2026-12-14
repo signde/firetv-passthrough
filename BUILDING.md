@@ -55,6 +55,13 @@ Run `tools/build-iec-position.sh` with `ANDROID_NDK_HOME` set to Android NDK r28
 `bin/libfiretvav_iecpos.so`. The helper uses the ARM32 Android 9 audio stream interface.
 Run the position tests on the host with `cc -Isrc/iec-position tests/iecpos_test.c src/iec-position/iecpos.c -o /tmp/ftav-iec-test && /tmp/ftav-iec-test`.
 
+## Cube 3 bit-exact PCM helper
+
+Run `tools/build-pcm-float.sh` with `ANDROID_NDK_HOME` set to Android NDK r28c to rebuild
+`bin/libfiretvav_pcmfloat.so`. It is a Zygisk module library (API 4) for ARM32 Android 9:
+`customize.sh` installs it on the Cube as `zygisk/armeabi-v7a.so`, and it unloads itself from each app
+unless `ENABLE_BITEXACT_PCM=1`.
+
 ## Fire TV AV app
 
 The module packages the signed APK in `bin/FireTVAV.apk`. To rebuild,
