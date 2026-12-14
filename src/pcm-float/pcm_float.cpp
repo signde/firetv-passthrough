@@ -3,13 +3,18 @@
 // Fire OS has a hi-res PCM path: with highresaudio.enable set, an app's float, 32-bit or above-48 kHz track goes to
 // a direct output and Amazon's hires renderer, which writes it to HDMI at its own rate, unchanged. Multichannel PCM
 // of any format already takes that renderer. 16-bit stereo at 44.1 or 48 kHz never does: it goes through Android's
-// mixer, which resamples 44.1 kHz to 48 kHz.
+// mixer, which resamples 44.1 kHz to 48 kHz. Neither does mono at any rate: the renderer has no 1-channel layout.
 //
 // In each app process this hooks the two calls Java's AudioTrack makes into libaudioclient, through
-// libandroid_runtime's PLT: set() opens a qualifying 16-bit stereo media track as float instead, and write()
-// converts each buffer (sample / 32768, exact). Java's AudioTrack still sees a 16-bit track. JNI release and
-// finalize forget the track. Every other track passes through untouched. It only runs when ENABLE_BITEXACT_PCM=1
-// in the module's config.sh; otherwise the library unloads itself from the app before anything is hooked.
+// libandroid_runtime's PLT: set() opens a qualifying media track as float in a layout the renderer takes, and
+// write() converts each buffer, exactly (a 16-bit sample becomes sample / 32768; a float sample is copied):
+// - 16-bit stereo at 44.1 or 48 kHz: float stereo.
+// - Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples left and right. With
+//   ENABLE_BITEXACT_PCM_MONO_CENTER=1, a movie track (content type movie) while music plays to HDMI goes to the
+//   center channel of float 5.1 instead, the other channels silent, as a receiver plays a 1.0 film track.
+// Java's AudioTrack still sees the track it asked for. JNI release and finalize forget the track. Every other track
+// passes through untouched. It only runs when ENABLE_BITEXACT_PCM=1 in the module's config.sh; otherwise the library
+// unloads itself from the app before anything is hooked.
 
 #include <android/log.h>
 #include <fcntl.h>
@@ -36,7 +41,12 @@ namespace {
 // system/audio.h (Android 9)
 constexpr uint32_t kFormatPcm16 = 0x1;
 constexpr uint32_t kFormatPcmFloat = 0x5;
-constexpr uint32_t kChannelOutStereo = 0x3;
+constexpr uint32_t kChannelOutMono = 0x1, kChannelOutStereo = 0x3, kChannelOut5Point1 = 0x3f;
+constexpr int kStreamMusic = 3;
+constexpr uint32_t kDeviceOutHdmi = 0x400;
+// Outputs Android's audio policy prefers over HDMI when they are connected: wired headset and headphones,
+// Bluetooth A2DP, USB accessory, device and headset, hearing aid.
+constexpr uint32_t kDeviceOutPersonal = 0x4 | 0x8 | 0x80 | 0x100 | 0x200 | 0x2000 | 0x4000 | 0x4000000 | 0x8000000;
 constexpr uint32_t kUsageMedia = 1;
 constexpr uint32_t kContentUnknown = 0, kContentMusic = 2, kContentMovie = 3;
 constexpr uint32_t kAttrFlagHwAvSync = 0x10, kAttrFlagLowLatency = 0x100;
@@ -57,6 +67,7 @@ using SetFn = int (*)(void *self, int streamType, uint32_t sampleRate, uint32_t 
                       const void *offloadInfo, uint32_t uid, int pid, const audio_attributes_t *attributes,
                       bool doNotReconnect, float maxRequiredSpeed, int selectedDeviceId);
 using WriteFn = ssize_t (*)(void *self, const void *buffer, size_t userSize, bool blocking);
+using DevicesForStreamFn = uint32_t (*)(int stream);
 using JniVoidFn = void (*)(JNIEnv *, jobject);
 
 constexpr const char *kSetSymbol =
@@ -64,24 +75,46 @@ constexpr const char *kSetSymbol =
     "iRKNS_2spINS_7IMemoryEEEb15audio_session_tNS0_13transfer_typeEPK20audio_offload_info_tjiPK18audio_"
     "attributes_tbfi";
 constexpr const char *kWriteSymbol = "_ZN7android10AudioTrack5writeEPKvjb";
+constexpr const char *kDevicesSymbol = "_ZN7android11AudioSystem19getDevicesForStreamE19audio_stream_type_t";
 constexpr const char *kConfigKey = "ENABLE_BITEXACT_PCM=1";
+constexpr const char *kMonoCenterOn = "ENABLE_BITEXACT_PCM_MONO_CENTER=1";
 
 SetFn origSet = nullptr;
 WriteFn origWrite = nullptr;
+DevicesForStreamFn origDevicesForStream = nullptr;
 JniVoidFn origRelease = nullptr;
 JniVoidFn origFinalize = nullptr;
 jfieldID nativeTrackField = nullptr;
 char processName[128] = "?";
+bool monoCenter = false;  // ENABLE_BITEXACT_PCM_MONO_CENTER, read when the app starts
 
-// The native AudioTracks this process opened as float. A track is added by set() and removed by JNI release or
-// finalize; set() also clears a reused address. When the table is full, new tracks are left as they are.
+// How a converted track's writes are turned into the float track that was opened.
+enum Kind : uint8_t {
+    kNone = 0,
+    kStereo16,         // 16-bit stereo -> float stereo
+    kMono16Stereo,     // 16-bit mono -> float stereo, same sample left and right
+    kMonoFloatStereo,  // float mono -> float stereo, same sample left and right
+    kMono16Center,     // 16-bit mono -> float 5.1, center only
+    kMonoFloatCenter,  // float mono -> float 5.1, center only
+};
+
+size_t inFrameBytes(Kind kind) {
+    return kind == kStereo16 || kind == kMonoFloatStereo || kind == kMonoFloatCenter ? 4 : 2;
+}
+int outChannels(Kind kind) { return kind == kMono16Center || kind == kMonoFloatCenter ? 6 : 2; }
+
+// The native AudioTracks this process opened as float, with their kind. A track is added by set() and removed by
+// JNI release or finalize; set() also clears a reused address. When the table is full, new tracks are left as they
+// are.
 constexpr int kSlots = 256;
 std::atomic<void *> converted[kSlots];
+std::atomic<uint8_t> kinds[kSlots];
 
-bool isConverted(void *track) {
-    for (auto &slot : converted)
-        if (slot.load(std::memory_order_acquire) == track) return true;
-    return false;
+Kind kindOf(void *track) {
+    for (int i = 0; i < kSlots; i++)
+        if (converted[i].load(std::memory_order_acquire) == track)
+            return static_cast<Kind>(kinds[i].load(std::memory_order_acquire));
+    return kNone;
 }
 
 void forget(void *track) {
@@ -92,10 +125,13 @@ void forget(void *track) {
     }
 }
 
-std::atomic<void *> *reserveSlot(void *track) {
-    for (auto &slot : converted) {
+std::atomic<void *> *reserveSlot(void *track, Kind kind) {
+    for (int i = 0; i < kSlots; i++) {
         void *expected = nullptr;
-        if (slot.compare_exchange_strong(expected, track, std::memory_order_acq_rel)) return &slot;
+        if (converted[i].compare_exchange_strong(expected, track, std::memory_order_acq_rel)) {
+            kinds[i].store(kind, std::memory_order_release);  // before set() returns, so before any write
+            return &converted[i];
+        }
     }
     return nullptr;
 }
@@ -108,8 +144,13 @@ bool hiResEnabled() {
            !strcmp(value, "on");
 }
 
-// True when config.sh in the module folder has the line ENABLE_BITEXACT_PCM=1.
-bool configEnabled(int moduleDir) {
+bool isLine(const char *line, size_t lineLength, const char *key) {
+    return lineLength == strlen(key) && !strncmp(line, key, lineLength);
+}
+
+// Reads config.sh in the module folder: true when it has the line ENABLE_BITEXACT_PCM=1. Mono movie tracks go to the
+// center channel only when it has ENABLE_BITEXACT_PCM_MONO_CENTER=1.
+bool readConfig(int moduleDir) {
     if (moduleDir < 0) return false;
     int fd = openat(moduleDir, "config.sh", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -118,30 +159,61 @@ bool configEnabled(int moduleDir) {
     close(fd);
     if (length <= 0) return false;
     text[length] = '\0';
-    size_t keyLength = strlen(kConfigKey);
+    bool enabled = false;
     for (const char *line = text; *line != '\0';) {
         const char *end = strchr(line, '\n');
         size_t lineLength = end ? static_cast<size_t>(end - line) : strlen(line);
-        if (lineLength == keyLength && !strncmp(line, kConfigKey, keyLength)) return true;
+        if (isLine(line, lineLength, kConfigKey)) enabled = true;
+        if (isLine(line, lineLength, kMonoCenterOn)) monoCenter = true;
         if (end == nullptr) break;
         line = end + 1;
     }
-    return false;
+    return enabled;
 }
 
-bool qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
+bool hiResRate(uint32_t sampleRate) {
+    return sampleRate == 44100 || sampleRate == 48000 || sampleRate == 88200 || sampleRate == 96000 ||
+           sampleRate == 176400 || sampleRate == 192000;
+}
+
+// True when music plays to HDMI and to no personal output (where a 5.1 track would be mixed down).
+bool musicOnHdmi() {
+    if (origDevicesForStream == nullptr) return false;
+    uint32_t devices = origDevicesForStream(kStreamMusic);
+    return (devices & kDeviceOutHdmi) && !(devices & kDeviceOutPersonal);
+}
+
+Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
                void *const *sharedBuffer, int transferType, const audio_attributes_t *attributes) {
-    if (format != kFormatPcm16 || channelMask != kChannelOutStereo) return false;
-    if (sampleRate != 44100 && sampleRate != 48000) return false;
-    if (flags != 0 || transferType != kTransferSync) return false;
-    if (sharedBuffer != nullptr && *sharedBuffer != nullptr) return false;
-    if (attributes == nullptr || attributes->usage != kUsageMedia) return false;
+    bool mono = channelMask == kChannelOutMono && (format == kFormatPcm16 || format == kFormatPcmFloat) &&
+                hiResRate(sampleRate);
+    bool stereo = channelMask == kChannelOutStereo && format == kFormatPcm16 &&
+                  (sampleRate == 44100 || sampleRate == 48000);
+    if (!mono && !stereo) return kNone;
+    if (flags != 0 || transferType != kTransferSync) return kNone;
+    if (sharedBuffer != nullptr && *sharedBuffer != nullptr) return kNone;
+    if (attributes == nullptr || attributes->usage != kUsageMedia) return kNone;
     if (attributes->content_type != kContentUnknown && attributes->content_type != kContentMusic &&
         attributes->content_type != kContentMovie)
-        return false;
-    if (attributes->flags & (kAttrFlagHwAvSync | kAttrFlagLowLatency)) return false;
+        return kNone;
+    if (attributes->flags & (kAttrFlagHwAvSync | kAttrFlagLowLatency)) return kNone;
     // Never open a float track unless its writes will be converted, and only while the hi-res path is on.
-    return origWrite != nullptr && hiResEnabled();
+    if (origWrite == nullptr || !hiResEnabled()) return kNone;
+    if (stereo) return kStereo16;
+    bool center = monoCenter && attributes->content_type == kContentMovie && musicOnHdmi();
+    if (format == kFormatPcm16) return center ? kMono16Center : kMono16Stereo;
+    return center ? kMonoFloatCenter : kMonoFloatStereo;
+}
+
+const char *describe(Kind kind) {
+    switch (kind) {
+        case kStereo16: return "16-bit stereo media track opened as float";
+        case kMono16Stereo: return "16-bit mono media track opened as float stereo (left and right)";
+        case kMonoFloatStereo: return "float mono media track opened as float stereo (left and right)";
+        case kMono16Center: return "16-bit mono movie track opened as float 5.1 (center)";
+        case kMonoFloatCenter: return "float mono movie track opened as float 5.1 (center)";
+        default: return "?";
+    }
 }
 
 int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
@@ -151,18 +223,19 @@ int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, 
               bool doNotReconnect, float maxRequiredSpeed, int selectedDeviceId) {
     forget(self);
     std::atomic<void *> *slot = nullptr;
-    if (qualifies(sampleRate, format, channelMask, flags, sharedBuffer, transferType, attributes)) {
-        slot = reserveSlot(self);
-        if (slot == nullptr) LOGW("%s: too many open tracks, leaving a 16-bit track as it is", processName);
+    Kind kind = qualifies(sampleRate, format, channelMask, flags, sharedBuffer, transferType, attributes);
+    if (kind != kNone) {
+        slot = reserveSlot(self, kind);
+        if (slot == nullptr) LOGW("%s: too many open tracks, leaving a track as it is", processName);
     }
-    int status = origSet(self, streamType, sampleRate, slot ? kFormatPcmFloat : format, channelMask, frameCount,
-                         flags, cbf, user, notificationFrames, sharedBuffer, threadCanCallJava, sessionId,
-                         transferType, offloadInfo, uid, pid, attributes, doNotReconnect, maxRequiredSpeed,
-                         selectedDeviceId);
+    uint32_t mask = slot == nullptr ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
+    // frameCount and notificationFrames count frames, which stay the same.
+    int status = origSet(self, streamType, sampleRate, slot ? kFormatPcmFloat : format, mask, frameCount, flags,
+                         cbf, user, notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType,
+                         offloadInfo, uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
     if (slot != nullptr) {
         if (status == 0) {
-            LOGI("%s: 16-bit stereo %u Hz media track opened as float for the hi-res path", processName,
-                 sampleRate);
+            LOGI("%s: %u Hz %s for the hi-res path", processName, sampleRate, describe(kind));
         } else {
             slot->store(nullptr, std::memory_order_release);
             LOGW("%s: opening a %u Hz float track failed (%d)", processName, sampleRate, status);
@@ -175,20 +248,47 @@ thread_local float *scratch = nullptr;
 thread_local size_t scratchSamples = 0;
 
 ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
-    if (buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 || !isConverted(self))
-        return origWrite(self, buffer, userSize, blocking);
-    size_t samples = userSize / sizeof(int16_t);
+    Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
+    if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
+    size_t inFrame = inFrameBytes(kind);
+    int channels = outChannels(kind);
+    size_t frames = userSize / inFrame;
+    size_t samples = frames * channels;
     if (samples > scratchSamples) {
         auto *grown = static_cast<float *>(realloc(scratch, samples * sizeof(float)));
         if (grown == nullptr) return -12;  // NO_MEMORY
         scratch = grown;
         scratchSamples = samples;
     }
-    const auto *in = static_cast<const int16_t *>(buffer);
-    for (size_t i = 0; i < samples; i++) scratch[i] = static_cast<float>(in[i]) * (1.0f / 32768.0f);
+    const auto *in16 = static_cast<const int16_t *>(buffer);
+    const auto *inFloat = static_cast<const float *>(buffer);
+    constexpr float kScale = 1.0f / 32768.0f;
+    switch (kind) {
+        case kStereo16:
+            for (size_t i = 0; i < samples; i++) scratch[i] = static_cast<float>(in16[i]) * kScale;
+            break;
+        case kMono16Stereo:
+            for (size_t f = 0; f < frames; f++)
+                scratch[2 * f] = scratch[2 * f + 1] = static_cast<float>(in16[f]) * kScale;
+            break;
+        case kMonoFloatStereo:
+            for (size_t f = 0; f < frames; f++) scratch[2 * f] = scratch[2 * f + 1] = inFloat[f];
+            break;
+        case kMono16Center:
+        case kMonoFloatCenter:
+            memset(scratch, 0, samples * sizeof(float));
+            for (size_t f = 0; f < frames; f++)  // 5.1: FL FR FC LFE BL BR
+                scratch[6 * f + 2] = kind == kMono16Center ? static_cast<float>(in16[f]) * kScale : inFloat[f];
+            break;
+        default:
+            break;
+    }
     ssize_t written = origWrite(self, scratch, samples * sizeof(float), blocking);
-    return written > 0 ? written / 2 : written;  // bytes of float back to bytes of 16-bit
+    // Bytes of the opened track back to bytes of the app's: whole frames only, as AudioTrack writes them.
+    return written > 0 ? static_cast<ssize_t>(written / (channels * sizeof(float)) * inFrame) : written;
 }
+
+uint32_t hookedDevicesForStream(int stream) { return origDevicesForStream ? origDevicesForStream(stream) : 0; }
 
 void *nativeTrack(JNIEnv *env, jobject thiz) {
     if (nativeTrackField == nullptr) return nullptr;
@@ -246,7 +346,7 @@ public:
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
         // Switched off, or the hi-res path off: unload from this app before anything is hooked.
         int moduleDir = api_->getModuleDir();
-        bool enabled = configEnabled(moduleDir);
+        bool enabled = readConfig(moduleDir);
         if (moduleDir >= 0) close(moduleDir);
         if (!enabled || !hiResEnabled() || nativeTrackField == nullptr) {
             skip_ = true;
@@ -286,8 +386,13 @@ public:
                               reinterpret_cast<void **>(&origSet));
         api_->pltHookRegister(dev, inode, kWriteSymbol, reinterpret_cast<void *>(hookedWrite),
                               reinterpret_cast<void **>(&origWrite));
+        // Only to learn where AudioSystem::getDevicesForStream is: the hook passes every call through.
+        api_->pltHookRegister(dev, inode, kDevicesSymbol, reinterpret_cast<void *>(hookedDevicesForStream),
+                              reinterpret_cast<void **>(&origDevicesForStream));
         if (!api_->pltHookCommit() || origSet == nullptr || origWrite == nullptr)
             LOGW("%s: AudioTrack PLT hooks failed (set %p, write %p)", processName, origSet, origWrite);
+        if (origDevicesForStream == nullptr)
+            LOGW("%s: AudioSystem::getDevicesForStream not found, mono goes left and right", processName);
     }
 
 private:

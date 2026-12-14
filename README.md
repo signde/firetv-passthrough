@@ -136,11 +136,34 @@ adb shell "su -c 'sed -i s/^ENABLE_BITEXACT_PCM=1/ENABLE_BITEXACT_PCM=0/ /data/a
 
 When enabled, the module turns on Fire OS's hi-res PCM path (`highresaudio.enable`).
 Fire OS then sends float, 32-bit and above-48 kHz PCM from apps to HDMI at the
-stream's own rate, without Android's mixer. 16-bit and float multichannel PCM
-take this path too. 16-bit stereo does not: Android's mixer resamples 44.1 kHz to
-48 kHz.
-A Zygisk library therefore opens apps' 16-bit stereo media tracks at 44.1 and
-48 kHz as float and converts each write, which is exact.
+stream's own rate, without Android's mixer, in stereo, 5.1 or 7.1. 16-bit and
+float multichannel PCM take this path too. 16-bit stereo at 44.1 and 48 kHz does
+not: Android's mixer resamples 44.1 kHz to 48 kHz. Neither does mono at any rate:
+the hi-res output has no 1-channel layout, so the mixer copies mono to left and
+right as 16-bit at 48 kHz.
+A Zygisk library therefore opens these media tracks as float in a layout the
+hi-res output takes, and converts each write, which is exact:
+
+- 16-bit stereo at 44.1 and 48 kHz: float stereo.
+- Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples
+  left and right, so the receiver's sound modes apply (Dolby Surround steers them
+  to the center speaker).
+
+Mono movie tracks (ones the app marks as movie content) can go to the center
+channel of a float 5.1 track instead, the other five channels silent, as a
+receiver plays a 1.0 film track. The receiver then has nothing to upmix. This
+applies while audio plays to HDMI; music and other mono tracks, and movie tracks
+while Bluetooth, USB or wired headphones are in use, stay left and right. Run the
+first command below and restart the app; the second puts them back left and right
+(default).
+
+```sh
+# Mono movie tracks on the center channel
+adb shell "su -c 'sed -i s/^ENABLE_BITEXACT_PCM_MONO_CENTER=0/ENABLE_BITEXACT_PCM_MONO_CENTER=1/ /data/adb/modules/firetv_passthrough/config.sh'"
+
+# Mono movie tracks left and right (default)
+adb shell "su -c 'sed -i s/^ENABLE_BITEXACT_PCM_MONO_CENTER=1/ENABLE_BITEXACT_PCM_MONO_CENTER=0/ /data/adb/modules/firetv_passthrough/config.sh'"
+```
 
 On PS7718.5826N with a Denon AVR-X3900H:
 
@@ -149,8 +172,21 @@ On PS7718.5826N with a Denon AVR-X3900H:
   at 48 kHz. With the hi-res path off, the same 44.1 kHz stream played as 16-bit
   was resampled to 48 kHz and not decoded.
 - Captures of the data Fire OS's hi-res renderer writes to ALSA matched the
-  source bit for bit: 16-bit stereo at 44.1 kHz, 16-bit and float 5.1 at 48 kHz,
-  and 16-bit 7.1 at 44.1 kHz. 7.1 is reordered to the HDMI channel order.
+  source bit for bit after the fade-in (below): 16-bit stereo at 44.1, 88.2, 96,
+  176.4 and 192 kHz; float stereo at 96 and 192 kHz; 16-bit and float 5.1 at
+  48 kHz and float 5.1 at 96 kHz; 16-bit 7.1 at 44.1, 96 and 192 kHz and float 7.1
+  at 192 kHz. HDMI carried L-PCM at the source's rate and channel count.
+- Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
+  same exact samples left and right. Movie tracks with the setting at 1, 16-bit at
+  48 kHz and float at 192 kHz, reached it as an exact center channel of 5.1, the
+  other five channels zero; at 0, the 16-bit 48 kHz movie track went left and right,
+  exact. A mono film in Wholphin (float, 48 kHz) played from the center speaker
+  only at 1, and as PCM stereo at 0. Not tested: movie tracks while Bluetooth, USB
+  or wired headphones are in use.
+- Fire OS orders 7.1 differently by format: 16-bit 7.1 reaches ALSA with Android's
+  back and side surround pairs swapped, float 7.1 unchanged. It does the same with
+  the hi-res path off (stock), so bit-exact PCM doesn't change it. Which of the two
+  matches the speakers was not tested. Stereo and 5.1 keep their order.
 
 Fire OS's hi-res renderer also takes Android's mixer output (system sounds and apps
 that play through the mixer) while a stream plays on it. When that stream closed
@@ -164,12 +200,14 @@ streams on the hi-res path closed. Without this, it stopped at the first close.
 
 Limitations:
 
-- Fire OS fades in the first 1536 frames (about 35 ms) each time the output opens.
+- Fire OS fades in the first 1536 frames (35 ms at 44.1 kHz, 8 ms at 192 kHz)
+  each time the output opens.
 - Only apps that write through Android's Java `AudioTrack` are converted. 16-bit
   stereo from OpenSL ES or AAudio still goes through the mixer.
 - Apps read the setting when they start: restart them, or reboot, after changing it.
 - While system sounds or other mixer audio play, Fire OS mixes them into the hi-res
-  output.
+  output, resampled to its rate (with a 96 kHz stream, a 48 kHz test tone through
+  the mixer came out at its own level, and everything else at -98 dBFS).
 - Lip sync was correct in YouTube, BBC iPlayer and Wholphin (a stereo AAC sync
   test), which write float and take this path without the library, and in VRT MAX,
   whose 16-bit audio the library converts. Not tested: samples while an app changes

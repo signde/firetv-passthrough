@@ -17,6 +17,9 @@ for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', 
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Bit-exact PCM is off by default and kept across updates.
 assert b'ENABLE_BITEXACT_PCM=0' in files['config.sh'] and b'ENABLE_BITEXACT_PCM' in files['customize.sh']
+# Mono movie tracks go left and right by default (center is the option), and the setting is kept across updates.
+assert b'\nENABLE_BITEXACT_PCM_MONO_CENTER=0\n' in files['config.sh']
+assert b'ENABLE_BITEXACT_PCM_MONO_CENTER' in files['customize.sh']
 assert b'zygisk/armeabi-v7a.so' in files['customize.sh']
 for name in ('README.md', 'customize.sh'):
     assert name in files, f'Missing archive file: {name}'
