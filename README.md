@@ -237,9 +237,10 @@ restarted. The module's runtime skips that release while the mixer is writing, a
 the mixer releases the buffer itself on its next write. The runtime does this
 whether or not native-rate PCM is on, because multichannel PCM uses the same
 renderer. Native-rate PCM waits for it: the runtime turns the hi-res path on only
-once this fix is in the audio HAL, and off when the runtime ends. Before that, or
-if the fix can't be installed on a firmware, new stereo tracks use Android's mixer
-as on stock.
+once this fix is in the audio HAL. Before that, or if the fix can't be installed on
+a firmware, new stereo tracks use Android's mixer as on stock. When the runtime
+ends, it puts `highresaudio.enable` back as it found it, or removes it if it wasn't
+set; if that fails, it tries again before it next attaches to the audio HAL.
 On PS7718.5826N, a test app's 16-bit tone through the mixer kept playing while a float
 stereo stream on the hi-res path opened and closed 20 times, and with native-rate PCM
 off while a 16-bit 5.1 stream did. Without this, it stopped at the first close.

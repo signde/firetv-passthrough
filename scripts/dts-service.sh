@@ -38,8 +38,13 @@ mode() {
 INJECTOR=
 LOGGER=
 FIFO=
+# Puts highresaudio.enable back if native-rate PCM set it, and logs the outcome.
+stop_native_pcm() {
+    pcm_note=$(native_pcm_stop "$STATE")
+    [ -z "$pcm_note" ] || log "$pcm_note"
+}
 cleanup() {
-    native_pcm_off "$STATE"
+    stop_native_pcm
     [ -z "$INJECTOR" ] || kill -TERM "$INJECTOR" 2>/dev/null
     [ -z "$LOGGER" ] || kill "$LOGGER" 2>/dev/null
     [ -z "$FIFO" ] || rm -f "$FIFO"
@@ -64,6 +69,8 @@ while enabled; do
     verify || { status "UNSUPPORTED"; exit 1; }
     pid=$(pidof "$AUDIO_SERVICE")
     case "$pid" in ''|*' '*) pause_enabled 5 || exit 0; continue ;; esac
+    # Retries a cleanup that failed when the last runtime ended.
+    stop_native_pcm
     # Refuse duplicate attachment, even if a supervisor was killed/restarted.
     start=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)
     signature="$pid:$start"
@@ -178,10 +185,7 @@ while enabled; do
     INJECTOR=
     wait "$LOGGER"
     LOGGER=
-    if [ -f "$STATE/native-pcm" ]; then
-        native_pcm_off "$STATE"
-        log "Native-rate PCM off until the runtime is ready again."
-    fi
+    stop_native_pcm
     rm -f "$FIFO"
     FIFO=
     elapsed=$(( $(date +%s) - began ))

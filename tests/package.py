@@ -82,12 +82,16 @@ assert b'pq_boot' in files['scripts/settings-watch.sh']
 assert b'nr_debug' not in files['scripts/picture.sh']
 assert b'/amvecm/reg' not in files['scripts/picture.sh']
 assert 'bin/FireTVAV.apk' in manifest
-# Native-rate PCM: never set at boot; the runtime sets it once the hi-res port guard is in and clears it at its end.
+# Native-rate PCM: never set at boot; the runtime sets it once the hi-res port guard is in, and puts it back at its
+# end, at exit and, if that failed, before the next attach.
 assert b'highresaudio' not in files['post-fs-data.sh']
 assert b'. "$MODDIR/scripts/native-rate-pcm.sh"' in files['scripts/dts-service.sh']
 assert b'native_pcm_event "$MODDIR" "$STATE" "$line"' in files['scripts/dts-service.sh']
-assert files['scripts/dts-service.sh'].count(b'native_pcm_off "$STATE"') == 2
-assert b'resetprop -n highresaudio.enable 1' in files['scripts/native-rate-pcm.sh']
+assert b'pcm_note=$(native_pcm_stop "$STATE")' in files['scripts/dts-service.sh']
+assert files['scripts/dts-service.sh'].count(b'    stop_native_pcm\n') == 3
+assert b'native_pcm_off' not in files['scripts/dts-service.sh']
+assert b'NATIVE_PCM_PROP=highresaudio.enable\n' in files['scripts/native-rate-pcm.sh']
+assert b'resetprop -n "$NATIVE_PCM_PROP" 1' in files['scripts/native-rate-pcm.sh']
 for line in files['settings-app/build.sha256'].decode().splitlines():
     digest, name = line.split()
     assert hashlib.sha256(files[name]).hexdigest() == digest, name
