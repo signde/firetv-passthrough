@@ -8,7 +8,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -16,6 +16,7 @@ case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sha
 pq_init
 mvc_available=0
 if verify_video_device && [ -f "$MODDIR/video/mvc3d/$FEL_PROFILE/mvc3d.ko" ]; then mvc_available=1; fi
+companion=${MODDIR%/*}/firetv_native_pcm
 result=ok
 case "$command" in
     dnr?) pq_change DISABLE_DEBLOCKING "${command#dnr}" || result=failed ;;
@@ -27,6 +28,14 @@ case "$command" in
             pq_change "$key" 0 || result=failed
         done ;;
     ac4?) sed -i "s/^HIDE_AC4_DECODER=.*/HIDE_AC4_DECODER=${command#ac4}/" "$MODDIR/config.sh" || result=failed ;;
+    pcm?) sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed ;;
+    mono?)
+        # The mono setting belongs to the Zygisk companion module.
+        if [ -f "$companion/config.sh" ]; then
+            sed -i "s/^MONO_MOVIE_CENTER=.*/MONO_MOVIE_CENTER=${command#mono}/" "$companion/config.sh" || result=failed
+        else
+            result=failed
+        fi ;;
     remote?)
         next=${command#remote}
         if sed -i "s/^HIDE_REMOTE_PROMPT=.*/HIDE_REMOTE_PROMPT=$next/" "$MODDIR/config.sh"; then
@@ -50,8 +59,39 @@ if [ -r /vendor/etc/media_codecs.xml ]; then
 fi
 remote=0
 [ "$(getprop "$remote_property")" != false ] || remote=1
+# Native-rate PCM, Cube 3 only: 1 while Fire OS's hi-res path is on. The audio runtime turns it on once it is ready
+# with the hi-res port guard: starting until then, noguard if the guard could not be installed.
+pcm=unavailable
+if [ "$(getprop ro.product.device)" = gazelle ]; then
+    if [ "$(getprop highresaudio.enable)" = 1 ]; then pcm=1
+    elif [ "${ENABLE_NATIVE_RATE_PCM:-0}" != 1 ]; then pcm=0
+    elif [ ! -f /dev/firetv_dtshd/ready ]; then pcm=starting
+    elif [ ! -f /dev/firetv_dtshd/hires-guard ]; then pcm=noguard
+    else pcm=0
+    fi
+fi
+# The Zygisk companion, which keeps the mono setting: none, pending (installed, reboot to finish), nozygisk (Magisk
+# skips it), off (not loaded into apps this boot) or on.
+native=unavailable
+mono=0
+if [ "$pcm" != unavailable ]; then
+    native=none
+    if [ -f "$companion/module.prop" ] && [ ! -e "$companion/disable" ] && [ ! -e "$companion/remove" ]; then
+        mono=$(sed -n 's/^MONO_MOVIE_CENTER=\([01]\)$/\1/p' "$companion/config.sh" 2>/dev/null)
+        if [ "$(/data/adb/magisk/magisk --sqlite "SELECT value FROM settings WHERE key='zygisk'")" != value=1 ]; then
+            native=nozygisk
+        elif [ -f "$companion/active" ]; then
+            native=on
+        else
+            native=off
+        fi
+    elif [ -f "${MODDIR%/*}_update/firetv_native_pcm/module.prop" ]; then
+        native=pending
+    fi
+fi
 state="$result,$ENABLE_MVC3D,$mvc,$HIDE_AC4_DECODER,$ac4,$HIDE_REMOTE_PROMPT,$remote"
 for key in $pq_options; do
     state="$state,$(pq_saved "$key"),$(pq_status "$key")"
 done
+state="$state,${ENABLE_NATIVE_RATE_PCM:-0},$pcm,${mono:-0},$native"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

@@ -123,8 +123,10 @@ Peacock can then select DD+ Atmos on programs that offer it.
 
 ## Native-rate PCM over HDMI
 
-Cube 3 only. This setting defaults to off. Run **one** of these ADB commands and
-run `adb reboot`.
+Cube 3 only. This setting defaults to off. In **Fire TV AV**, select
+**Native-rate PCM over HDMI** and reboot. The app shows **Reboot to apply** until
+you do. To set it from your computer instead, run **one** of these ADB commands
+and run `adb reboot`.
 
 ```sh
 # Turn on native-rate PCM
@@ -153,7 +155,9 @@ The companion is a separate Magisk module for apps that play through Java's
 [Releases](https://github.com/signde/firetv-passthrough/releases), install it in
 Magisk and reboot. It needs **Zygisk**, turned on in the Magisk app's settings, and
 native-rate PCM on. Because it is a module of its own, Magisk
-skipping it while Zygisk is off leaves Fire TV AV running. Its library opens the
+skipping it while Zygisk is off leaves Fire TV AV running. Under **Native-rate PCM
+over HDMI**, Fire TV AV says whether the companion is installed, needs Zygisk or a
+reboot, or is loaded. Its library opens the
 tracks above, when they are media, as float in a layout the hi-res output takes,
 and converts each write, which is exact:
 
@@ -170,9 +174,11 @@ Mono movie tracks (ones the player marks as movie content) can go to the center
 channel of a float 5.1 track instead, the other five channels silent, as a
 receiver plays a 1.0 film track. The receiver then has nothing to upmix. This
 applies while audio plays to HDMI; music and other mono tracks, and movie tracks
-while Bluetooth, USB or wired headphones are in use, stay left and right. Run the
-first command below and restart the player app; the second puts them back left and
-right (default).
+while Bluetooth, USB or wired headphones are in use, stay left and right. In
+**Fire TV AV**, set **Mono movie tracks** (under **Native-rate PCM over HDMI**,
+shown while that is on) to **Center**, or run the first command below, then restart
+the player app. **Left and right** in the app, or the second command, puts them
+back (default).
 
 ```sh
 # Mono movie tracks on the center channel
