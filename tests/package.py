@@ -70,6 +70,15 @@ assert b'/system/app/FireTVAV/FireTVAV.apk' in files['scripts/settings-watch.sh'
 assert b'content://net.signde.firetvav.bridge' in files['scripts/settings-event.sh']
 assert b'getevent' not in files['action.sh']
 assert b'HIDE_REMOTE_PROMPT=0' in files['config.sh']
+assert b'ENABLE_AUDIO_OVERLAY=0' in files['config.sh']
+assert 'scripts/audio-overlay.sh' in manifest
+for script in ('scripts/settings-watch.sh', 'scripts/settings-event.sh'):
+    assert b'/data/adb/magisk/busybox sh "$MODDIR/scripts/audio-overlay.sh"' in files[script]
+assert b'overlay[01]' in files['scripts/settings-event.sh']
+assert b'ENABLE_AUDIO_OVERLAY=1' in files['scripts/settings-watch.sh']
+for line in files['src/overlay/build.sha256'].decode().splitlines():
+    digest, name = line.split()
+    assert name in manifest and hashlib.sha256(files[name]).hexdigest() == digest, name
 assert 'scripts/picture.sh' in manifest
 assert b'pq_boot' in files['scripts/settings-watch.sh']
 assert b'nr_debug' not in files['scripts/picture.sh']

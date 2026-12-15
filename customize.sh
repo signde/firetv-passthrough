@@ -35,7 +35,7 @@ fi
 # An update keeps the user's switches (the Action button's MVC 3D one included) from the installed module.
 old=/data/adb/modules/$(sed -n 's/^id=//p' "$MODPATH/module.prop")/config.sh
 if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
-    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER HIDE_REMOTE_PROMPT \
+    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER ENABLE_AUDIO_OVERLAY HIDE_AC4_DECODER HIDE_REMOTE_PROMPT \
              DISABLE_DEBLOCKING ENABLE_TEMPORAL_NR ENABLE_SHARPENING DISABLE_EDGE_SMOOTHING; do
         v=$(sed -n "s/^$k=\([01]\)\$/\1/p" "$old" | tail -n 1)
         [ -z "$v" ] || sed -i "s/^$k=.*/$k=$v/" "$MODPATH/config.sh" || abort "Cannot keep the settings."

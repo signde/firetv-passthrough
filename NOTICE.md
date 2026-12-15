@@ -3,6 +3,14 @@
 The MIT license applies to original project source and documentation. It does
 not replace the licenses of Frida or any firmware components.
 
+## Developer Tools audio overlay
+
+The overlay bundles [frida-java-bridge 7.0.13](https://www.npmjs.com/package/frida-java-bridge/v/7.0.13)
+under LGPL-2.0 WITH WxWindows-exception-3.1. The lockfile in `src/overlay`
+pins the source package and its integrity hash. See `tools/build-overlay.sh`
+to rebuild with a modified bridge. Licenses for buffer, base64-js and ieee754
+are in `licenses/third-party/ssm-audio/`.
+
 ## Frida 17.22.2
 
 The build packages the official `frida-inject-17.22.2-android-arm` executable.

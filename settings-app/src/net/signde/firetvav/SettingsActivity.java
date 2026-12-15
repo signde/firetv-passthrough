@@ -16,11 +16,11 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int FILTERS = 7, RESET = 8;
-    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge"};
+    private static final int OVERLAY = 7, FILTERS = 8, RESET = 9;
+    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "overlay"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Picture filters", "Restore picture defaults"};
+        "Developer Tools audio overlay", "Picture filters", "Restore picture defaults"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -98,7 +98,7 @@ public final class SettingsActivity extends Activity {
         picture = filters;
         title.setText(picture ? "Picture filters" : getTitle());
         for (int i = 0; i < rows.length; i++) {
-            boolean onMain = i < 3 || i == FILTERS;
+            boolean onMain = i < 3 || i == OVERLAY || i == FILTERS;
             rows[i].setVisibility(onMain == picture ? View.GONE : View.VISIBLE);
         }
         rows[focus].requestFocus();
@@ -128,8 +128,13 @@ public final class SettingsActivity extends Activity {
             !s[3].equals(s[4]) ? "Reboot to apply" : selected[1] ? "Decoder hidden" : "Decoder available");
         details[2].setText(!s[5].equals(s[6]) ? "Fire OS setting differs from your selection" :
             selected[2] ? "Automatic prompt suppressed at startup" : "Fire OS can show the prompt at startup");
+        details[OVERLAY].setText(s[16].equals("failed") ? "Could not attach. Restart Developer Tools." :
+            !available[OVERLAY] ? "Monitor unavailable. Requires Amazon System Status Monitor 5.01." :
+            s[16].equals("active") ? "Connected to Amazon’s monitor. Use Advanced Options to see audio details." :
+            s[16].equals("waiting") ? "Open the Developer Tools Menu and turn on Advanced Options." :
+            "Show audio format, channels and estimated bitrate in Advanced Options.");
         int overrides = 0;
-        for (int i = 3; i < keys.length; i++) {
+        for (int i = 3; i < OVERLAY; i++) {
             if (selected[i]) overrides++;
             boolean stockOn = i == 3 || i == 6;
             String actual = s[2+i*2];
@@ -167,7 +172,7 @@ public final class SettingsActivity extends Activity {
                 if (elapsed > 1500) retry();
             } else {
                 showLatestState();
-                if (ready && lastState.startsWith("ok,") && SystemClock.elapsedRealtime() - started > 30000)
+                if (ready && lastState.startsWith("ok,") && SystemClock.elapsedRealtime() - started > (lastState.endsWith(",starting") ? 4000 : 30000))
                     send("status");
             }
             handler.postDelayed(this,1000);
