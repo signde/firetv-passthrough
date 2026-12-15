@@ -148,9 +148,11 @@ the stream, and an app may resample before it writes.
 
 ### Zygisk companion for AudioTrack apps
 
-`firetv-av-native-pcm-v0.2.8.zip` is a separate Magisk module for apps that play
-through Java's `AudioTrack`. It needs **Zygisk**, turned on in the Magisk app's
-settings, and native-rate PCM on. Because it is a module of its own, Magisk
+The companion is a separate Magisk module for apps that play through Java's
+`AudioTrack`: download the `firetv-av-native-pcm-v*.zip` asset from
+[Releases](https://github.com/signde/firetv-passthrough/releases), install it in
+Magisk and reboot. It needs **Zygisk**, turned on in the Magisk app's settings, and
+native-rate PCM on. Because it is a module of its own, Magisk
 skipping it while Zygisk is off leaves Fire TV AV running. Its library opens the
 tracks above, when they are media, as float in a layout the hi-res output takes,
 and converts each write, which is exact:
@@ -179,6 +181,23 @@ adb shell "su -c 'sed -i s/^MONO_MOVIE_CENTER=0/MONO_MOVIE_CENTER=1/ /data/adb/m
 # Mono movie tracks left and right (default)
 adb shell "su -c 'sed -i s/^MONO_MOVIE_CENTER=1/MONO_MOVIE_CENTER=0/ /data/adb/modules/firetv_native_pcm/config.sh'"
 ```
+
+### Apps
+
+Tested on PS7718.5826N in December 2026. An app update can change how an app plays
+audio, and apps not listed here were not tested.
+
+| App | Audio it plays | Native-rate PCM needs |
+| --- | --- | --- |
+| YouTube, BBC iPlayer, ITVX, NOS | Float stereo, 48 kHz | Fire TV AV only |
+| Wholphin FEL | Float at the file's rate (AAC at 48 kHz, FLAC at 44.1 kHz) | Fire TV AV only; the companion for mono films |
+| Amazon Music, HD on | Float, 192 kHz, also for 44.1 kHz songs (the app resamples them) | Fire TV AV only |
+| Amazon Music, HD off; VRT MAX | 16-bit stereo, 48 kHz | The companion |
+| Paramount+ | 16-bit stereo, 48 kHz | The companion (it converted the track; playback not tested since the mixer fix below) |
+| Spotify | 16-bit, 44.1 kHz, through OpenSL ES | Not covered: Android's mixer resamples it to 48 kHz |
+| Netflix, Prime Video, Apple TV, Disney+, Amazon Music Atmos songs | Dolby bitstream (AC-3, E-AC-3, E-AC-3 JOC) | Not affected: passthrough as before |
+
+Mono from any app needs the companion.
 
 On PS7718.5826N with a Denon AVR-X3900H:
 
@@ -327,7 +346,10 @@ at 192 kHz.
    In Nova, choose **system passthrough**.
 2. Download the `firetv-av-v*.zip` module asset from [Releases](https://github.com/signde/firetv-passthrough/releases).
    Install it in Magisk and reboot. You can install it over previous versions.
-3. Wait about a minute after boot before starting playback.
+3. Optional, Cube 3 only: for [native-rate PCM](#native-rate-pcm-over-hdmi) from apps
+   that play 16-bit stereo or mono, also install the `firetv-av-native-pcm-v*.zip`
+   asset from the same page and turn on Zygisk in Magisk's settings.
+4. Wait about a minute after boot before starting playback.
 
 If you use the separate Dolby, DTS, or video modules, the installer disables them.
 Once playback works, you can remove them. To go back to those modules, disable Fire
