@@ -1,24 +1,28 @@
-// Bit-exact PCM on Fire TV Cube 3 (Zygisk module library, Fire OS 7 / Android 9, 32-bit ARM).
+// Native-rate PCM for Java AudioTrack apps on Fire TV Cube 3: the Zygisk companion module's library (Fire OS 7 /
+// Android 9, 32-bit ARM).
 //
 // Fire OS has a hi-res PCM path: with highresaudio.enable set, an app's float, 32-bit or above-48 kHz track goes to
 // a direct output and Amazon's hires renderer, which writes it to HDMI at its own rate, unchanged. Multichannel PCM
 // of any format already takes that renderer. 16-bit stereo at 44.1 or 48 kHz never does: it goes through Android's
 // mixer, which resamples 44.1 kHz to 48 kHz. Neither does mono at any rate: the renderer has no 1-channel layout.
+// Fire TV AV sets the property (ENABLE_NATIVE_RATE_PCM=1) once its hi-res port guard is in the audio HAL.
 //
 // In each app process this hooks the two calls Java's AudioTrack makes into libaudioclient, through
 // libandroid_runtime's PLT: set() opens a qualifying media track as float in a layout the renderer takes, and
 // write() converts each buffer, exactly (a 16-bit sample becomes sample / 32768; a float sample is copied):
 // - 16-bit stereo at 44.1 or 48 kHz: float stereo.
 // - Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples left and right. With
-//   ENABLE_BITEXACT_PCM_MONO_CENTER=1, a movie track (content type movie) while music plays to HDMI goes to the
-//   center channel of float 5.1 instead, the other channels silent, as a receiver plays a 1.0 film track.
-// Java's AudioTrack still sees the track it asked for. JNI release and finalize forget the track. Every other track
-// passes through untouched. It only runs when ENABLE_BITEXACT_PCM=1 in the module's config.sh; otherwise the library
-// unloads itself from the app before anything is hooked.
+//   MONO_MOVIE_CENTER=1 in the module's config.sh, a movie track (content type movie) while music plays to HDMI goes
+//   to the center channel of float 5.1 instead, the other channels silent, as a receiver plays a 1.0 film track.
+// Only while the property is set: a track opened without it is left as it is. If the float track can't be opened,
+// the track is opened as the app asked. Java's AudioTrack still sees the track it asked for. JNI release and
+// finalize forget the track. Every other track passes through untouched. The library unloads itself from each app
+// before anything is hooked unless the module's post-fs-data.sh found Native-rate PCM on in Fire TV AV at boot.
 
 #include <android/log.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/system_properties.h>
@@ -76,8 +80,7 @@ constexpr const char *kSetSymbol =
     "attributes_tbfi";
 constexpr const char *kWriteSymbol = "_ZN7android10AudioTrack5writeEPKvjb";
 constexpr const char *kDevicesSymbol = "_ZN7android11AudioSystem19getDevicesForStreamE19audio_stream_type_t";
-constexpr const char *kConfigKey = "ENABLE_BITEXACT_PCM=1";
-constexpr const char *kMonoCenterOn = "ENABLE_BITEXACT_PCM_MONO_CENTER=1";
+constexpr const char *kMonoCenterOn = "MONO_MOVIE_CENTER=1";
 
 SetFn origSet = nullptr;
 WriteFn origWrite = nullptr;
@@ -86,7 +89,7 @@ JniVoidFn origRelease = nullptr;
 JniVoidFn origFinalize = nullptr;
 jfieldID nativeTrackField = nullptr;
 char processName[128] = "?";
-bool monoCenter = false;  // ENABLE_BITEXACT_PCM_MONO_CENTER, read when the app starts
+bool monoCenter = false;  // MONO_MOVIE_CENTER, read when the app starts
 
 // How a converted track's writes are turned into the float track that was opened.
 enum Kind : uint8_t {
@@ -148,27 +151,23 @@ bool isLine(const char *line, size_t lineLength, const char *key) {
     return lineLength == strlen(key) && !strncmp(line, key, lineLength);
 }
 
-// Reads config.sh in the module folder: true when it has the line ENABLE_BITEXACT_PCM=1. Mono movie tracks go to the
-// center channel only when it has ENABLE_BITEXACT_PCM_MONO_CENTER=1.
-bool readConfig(int moduleDir) {
-    if (moduleDir < 0) return false;
+// Reads config.sh in the module folder: mono movie tracks go to the center channel only when it has the line
+// MONO_MOVIE_CENTER=1.
+void readConfig(int moduleDir) {
     int fd = openat(moduleDir, "config.sh", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0) return;
     char text[8192];
     ssize_t length = read(fd, text, sizeof(text) - 1);
     close(fd);
-    if (length <= 0) return false;
+    if (length <= 0) return;
     text[length] = '\0';
-    bool enabled = false;
     for (const char *line = text; *line != '\0';) {
         const char *end = strchr(line, '\n');
         size_t lineLength = end ? static_cast<size_t>(end - line) : strlen(line);
-        if (isLine(line, lineLength, kConfigKey)) enabled = true;
         if (isLine(line, lineLength, kMonoCenterOn)) monoCenter = true;
         if (end == nullptr) break;
         line = end + 1;
     }
-    return enabled;
 }
 
 bool hiResRate(uint32_t sampleRate) {
@@ -228,64 +227,110 @@ int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, 
         slot = reserveSlot(self, kind);
         if (slot == nullptr) LOGW("%s: too many open tracks, leaving a track as it is", processName);
     }
-    uint32_t mask = slot == nullptr ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
-    // frameCount and notificationFrames count frames, which stay the same.
-    int status = origSet(self, streamType, sampleRate, slot ? kFormatPcmFloat : format, mask, frameCount, flags,
-                         cbf, user, notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType,
-                         offloadInfo, uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
     if (slot != nullptr) {
+        uint32_t mask = outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
+        // frameCount and notificationFrames count frames, which stay the same.
+        int status = origSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, flags, cbf, user,
+                             notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
+                             uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
         if (status == 0) {
             LOGI("%s: %u Hz %s for the hi-res path", processName, sampleRate, describe(kind));
-        } else {
-            slot->store(nullptr, std::memory_order_release);
-            LOGW("%s: opening a %u Hz float track failed (%d)", processName, sampleRate, status);
+            return status;
         }
+        slot->store(nullptr, std::memory_order_release);
+        LOGW("%s: opening a %u Hz float track failed (%d), opening it as the app asked", processName, sampleRate,
+             status);
+        // set() keeps no track when it fails (AudioTrack's mAudioTrack stays null), so it can run again.
     }
-    return status;
+    return origSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user, notificationFrames,
+                   sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo, uid, pid, attributes,
+                   doNotReconnect, maxRequiredSpeed, selectedDeviceId);
 }
 
-thread_local float *scratch = nullptr;
-thread_local size_t scratchSamples = 0;
+// Each writing thread's conversion buffer, freed by the key's destructor when the thread exits.
+struct Scratch {
+    float *data;
+    size_t samples;
+};
+pthread_key_t scratchKey;
 
-ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
-    Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
-    if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
-    size_t inFrame = inFrameBytes(kind);
-    int channels = outChannels(kind);
-    size_t frames = userSize / inFrame;
-    size_t samples = frames * channels;
-    if (samples > scratchSamples) {
-        auto *grown = static_cast<float *>(realloc(scratch, samples * sizeof(float)));
-        if (grown == nullptr) return -12;  // NO_MEMORY
-        scratch = grown;
-        scratchSamples = samples;
+void freeScratch(void *value) {
+    auto *scratch = static_cast<Scratch *>(value);
+    free(scratch->data);
+    free(scratch);
+}
+
+// A write is converted and passed on at most this many frames at a time, so a buffer never grows past
+// kChunkFrames * 6 floats (96 KiB), whatever size the app writes.
+constexpr size_t kChunkFrames = 4096;
+
+float *scratchFor(size_t samples) {
+    auto *scratch = static_cast<Scratch *>(pthread_getspecific(scratchKey));
+    if (scratch == nullptr) {
+        scratch = static_cast<Scratch *>(calloc(1, sizeof(Scratch)));
+        if (scratch == nullptr) return nullptr;
+        if (pthread_setspecific(scratchKey, scratch) != 0) {
+            free(scratch);
+            return nullptr;
+        }
     }
+    if (samples > scratch->samples) {
+        auto *grown = static_cast<float *>(realloc(scratch->data, samples * sizeof(float)));
+        if (grown == nullptr) return nullptr;
+        scratch->data = grown;
+        scratch->samples = samples;
+    }
+    return scratch->data;
+}
+
+void convert(Kind kind, const void *buffer, size_t frames, float *out) {
     const auto *in16 = static_cast<const int16_t *>(buffer);
     const auto *inFloat = static_cast<const float *>(buffer);
     constexpr float kScale = 1.0f / 32768.0f;
     switch (kind) {
         case kStereo16:
-            for (size_t i = 0; i < samples; i++) scratch[i] = static_cast<float>(in16[i]) * kScale;
+            for (size_t i = 0; i < 2 * frames; i++) out[i] = static_cast<float>(in16[i]) * kScale;
             break;
         case kMono16Stereo:
-            for (size_t f = 0; f < frames; f++)
-                scratch[2 * f] = scratch[2 * f + 1] = static_cast<float>(in16[f]) * kScale;
+            for (size_t f = 0; f < frames; f++) out[2 * f] = out[2 * f + 1] = static_cast<float>(in16[f]) * kScale;
             break;
         case kMonoFloatStereo:
-            for (size_t f = 0; f < frames; f++) scratch[2 * f] = scratch[2 * f + 1] = inFloat[f];
+            for (size_t f = 0; f < frames; f++) out[2 * f] = out[2 * f + 1] = inFloat[f];
             break;
         case kMono16Center:
         case kMonoFloatCenter:
-            memset(scratch, 0, samples * sizeof(float));
+            memset(out, 0, frames * 6 * sizeof(float));
             for (size_t f = 0; f < frames; f++)  // 5.1: FL FR FC LFE BL BR
-                scratch[6 * f + 2] = kind == kMono16Center ? static_cast<float>(in16[f]) * kScale : inFloat[f];
+                out[6 * f + 2] = kind == kMono16Center ? static_cast<float>(in16[f]) * kScale : inFloat[f];
             break;
         default:
             break;
     }
-    ssize_t written = origWrite(self, scratch, samples * sizeof(float), blocking);
-    // Bytes of the opened track back to bytes of the app's: whole frames only, as AudioTrack writes them.
-    return written > 0 ? static_cast<ssize_t>(written / (channels * sizeof(float)) * inFrame) : written;
+}
+
+// Returns the app's bytes written, as AudioTrack::write does: whole frames only, fewer than asked when a non-blocking
+// write fills the buffer or the track stops, and an error only when nothing was written.
+ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
+    Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
+    if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
+    size_t inFrame = inFrameBytes(kind);
+    size_t outFrame = outChannels(kind) * sizeof(float);
+    size_t frames = userSize / inFrame;
+    if (frames == 0) return origWrite(self, buffer, 0, blocking);
+    float *out = scratchFor((frames < kChunkFrames ? frames : kChunkFrames) * outChannels(kind));
+    if (out == nullptr) return -12;  // NO_MEMORY
+    const auto *in = static_cast<const uint8_t *>(buffer);
+    size_t done = 0;
+    while (done < frames) {
+        size_t chunk = frames - done < kChunkFrames ? frames - done : kChunkFrames;
+        convert(kind, in + done * inFrame, chunk, out);
+        ssize_t written = origWrite(self, out, chunk * outFrame, blocking);
+        if (written < 0) return done > 0 ? static_cast<ssize_t>(done * inFrame) : written;
+        size_t writtenFrames = static_cast<size_t>(written) / outFrame;
+        done += writtenFrames;
+        if (writtenFrames < chunk) break;
+    }
+    return static_cast<ssize_t>(done * inFrame);
 }
 
 uint32_t hookedDevicesForStream(int stream) { return origDevicesForStream ? origDevicesForStream(stream) : 0; }
@@ -344,11 +389,12 @@ public:
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
-        // Switched off, or the hi-res path off: unload from this app before anything is hooked.
+        // Native-rate PCM off in Fire TV AV at boot: unload from this app before anything is hooked.
         int moduleDir = api_->getModuleDir();
-        bool enabled = readConfig(moduleDir);
+        bool active = moduleDir >= 0 && faccessat(moduleDir, "active", F_OK, 0) == 0;
+        if (active) readConfig(moduleDir);
         if (moduleDir >= 0) close(moduleDir);
-        if (!enabled || !hiResEnabled() || nativeTrackField == nullptr) {
+        if (!active || nativeTrackField == nullptr) {
             skip_ = true;
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
@@ -368,6 +414,10 @@ public:
         ino_t inode;
         if (!findLibrary("/libandroid_runtime.so", &dev, &inode)) {
             LOGW("%s: libandroid_runtime.so not mapped, not hooking", processName);
+            return;
+        }
+        if (pthread_key_create(&scratchKey, freeScratch) != 0) {
+            LOGW("%s: no thread key for conversion buffers, not hooking", processName);
             return;
         }
         // Release and finalize first: without them a converted track could never be forgotten.

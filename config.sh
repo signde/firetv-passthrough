@@ -12,15 +12,11 @@ ENABLE_MVC3D_APP_DECODER=1
 HIDE_AC4_DECODER=0
 # Suppress the automatic missing-remote prompt at startup (Cube 3 only).
 HIDE_REMOTE_PROMPT=0
-# Bit-exact PCM (Cube 3 only; turn Zygisk on in Magisk first). 1: turns on Fire OS's hi-res PCM path, and apps'
-# 16-bit stereo media tracks at 44.1 or 48 kHz and mono tracks are opened as float so they take it too, instead of
-# Android's mixer and its resampling to 48 kHz. Multichannel PCM already takes this path. Reboot after changing.
-ENABLE_BITEXACT_PCM=0
-# Bit-exact PCM, mono movie tracks (the app marks them as movie content) while audio plays to HDMI. 0: the same
-# samples left and right, so the receiver's sound modes apply (Dolby Surround steers them to the center speaker).
-# 1: the center channel of 5.1, the other channels silent, as a receiver plays a 1.0 track. Other mono always goes
-# left and right. Restart the app after changing.
-ENABLE_BITEXACT_PCM_MONO_CENTER=0
+# Native-rate PCM over HDMI (Cube 3 only). 1: turns on Fire OS's hi-res PCM path once the audio runtime is ready,
+# about a minute after boot. Apps' float stereo and 32-bit or above-48 kHz PCM then play to HDMI at their own rate
+# instead of through Android's mixer and its resampling to 48 kHz. Multichannel PCM takes this path either way.
+# 16-bit stereo at 44.1 or 48 kHz and mono need the Zygisk companion module (README). Reboot after changing.
+ENABLE_NATIVE_RATE_PCM=0
 # Cube 3 picture filters. 0 leaves the Fire OS setting alone at startup.
 DISABLE_DEBLOCKING=0
 ENABLE_TEMPORAL_NR=0

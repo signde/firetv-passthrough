@@ -2,6 +2,7 @@
 # Magisk executes this with BusyBox ash standalone mode. No listening server.
 : "${MODDIR:?Run through the module service.sh}"
 . "$MODDIR/verify-firmware.sh"
+. "$MODDIR/scripts/native-rate-pcm.sh"
 umask 077
 exec 9>/dev/firetv_dtshd.lock
 flock -n 9 || exit 0
@@ -38,6 +39,7 @@ INJECTOR=
 LOGGER=
 FIFO=
 cleanup() {
+    native_pcm_off "$STATE"
     [ -z "$INJECTOR" ] || kill -TERM "$INJECTOR" 2>/dev/null
     [ -z "$LOGGER" ] || kill "$LOGGER" 2>/dev/null
     [ -z "$FIFO" ] || rm -f "$FIFO"
@@ -80,7 +82,8 @@ while enabled; do
     [ "$current" = 6 ] || { log "BYPASS readback failed."; status "BYPASS_FAILED"; exit 1; }
     [ "$(pidof "$AUDIO_SERVICE")" = "$pid" ] || continue
     echo "$signature" > "$STATE/attached"
-    rm -f "$STATE/ready" "$STATE/fatal" "$STATE/truehd-baseline" "$STATE/expected-dolby" "$STATE/ac4-refresh"
+    rm -f "$STATE/ready" "$STATE/fatal" "$STATE/truehd-baseline" "$STATE/expected-dolby" "$STATE/ac4-refresh" \
+        "$STATE/hires-guard"
     log "Verified $FIRMWARE_PROFILE; using $AUDIO_AGENT for $AUDIO_SERVICE."
     status "ATTACHING pid=$pid profile=$FIRMWARE_PROFILE"
     FIFO="$STATE/events.fifo"
@@ -89,6 +92,8 @@ while enabled; do
     (
         while IFS= read -r line; do
             log "$line"
+            note=$(native_pcm_event "$MODDIR" "$STATE" "$line")
+            [ -z "$note" ] || log "$note"
             case "$line" in
                 *'"kind":"dolby-capability-sink"'*)
                     expected=
@@ -173,6 +178,10 @@ while enabled; do
     INJECTOR=
     wait "$LOGGER"
     LOGGER=
+    if [ -f "$STATE/native-pcm" ]; then
+        native_pcm_off "$STATE"
+        log "Native-rate PCM off until the runtime is ready again."
+    fi
     rm -f "$FIFO"
     FIFO=
     elapsed=$(( $(date +%s) - began ))

@@ -16,8 +16,8 @@ def require_hash(data, expected, label):
     if actual != expected:
         raise ValueError(f"{label}: unexpected SHA256 {actual}")
 
-def stage_files(names):
-    stage = ROOT / '.build/module'
+def stage_files(names, folder='module'):
+    stage = ROOT / '.build' / folder
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
@@ -28,6 +28,32 @@ def stage_files(names):
     for script in sorted(stage.rglob('*.sh')):
         subprocess.run(['sh', '-n', str(script)], check=True)
     return stage
+
+def write_manifest(stage):
+    # Magisk removes these root files after installation. Hash persistent payloads.
+    manifest = ''.join(sha(p.read_bytes())+'  '+p.relative_to(stage).as_posix()+'\n'
+                       for p in sorted(stage.rglob('*')) if p.is_file() and p.relative_to(stage).as_posix() not in ('customize.sh', 'README.md', 'config.sh'))
+    (stage/'payload.sha256').write_text(manifest)
+
+def build_native_pcm(version):
+    """The Zygisk companion: a module of its own, so Magisk with Zygisk off skips only it."""
+    properties = dict(line.split('=', 1) for line in (ROOT/'native-pcm/module.prop').read_text().splitlines() if '=' in line)
+    if properties['version'].removesuffix('-experimental') != version:
+        raise ValueError('native-pcm/module.prop: version differs from module.prop')
+    for line in (ROOT/'src/pcm-float/build.sha256').read_text().splitlines():
+        digest, rel = line.split()
+        require_hash((ROOT/rel).read_bytes(), digest, rel)
+    names = ['LICENSE', 'src/pcm-float/build.sha256', 'tools/build-pcm-float.sh']
+    names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'src/pcm-float').glob('*.[ch]pp'))]
+    stage = stage_files(names, 'native-pcm')
+    for name in ('module.prop', 'customize.sh', 'post-fs-data.sh', 'config.sh'):
+        shutil.copyfile(ROOT/'native-pcm'/name, stage/name)
+        if name.endswith('.sh'):
+            subprocess.run(['sh', '-n', str(stage/name)], check=True)
+    (stage/'zygisk').mkdir()
+    shutil.copyfile(ROOT/'bin/libfiretvav_pcmfloat.so', stage/'zygisk/armeabi-v7a.so')
+    write_manifest(stage)
+    archive(stage, f'firetv-av-native-pcm-v{version}.zip')
 
 def archive(stage, name):
     dest = ROOT / 'dist' / name
@@ -101,11 +127,6 @@ def main():
         digest, rel = line.split()
         require_hash((ROOT/rel).read_bytes(), digest, rel)
     names += ['src/iec-position/build.sha256', 'bin/libfiretvav_iecpos.so', 'src/gazelle-iec-position.js', 'tools/build-iec-position.sh']
-    names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'src/pcm-float').glob('*.[ch]pp'))]
-    for line in (ROOT/'src/pcm-float/build.sha256').read_text().splitlines():
-        digest, rel = line.split()
-        require_hash((ROOT/rel).read_bytes(), digest, rel)
-    names += ['src/pcm-float/build.sha256', 'bin/libfiretvav_pcmfloat.so', 'tools/build-pcm-float.sh']
     names += ['video-build-inputs.py', 'BUILDING.md', 'docs/FEL-INTERFACE.md', 'docs/MVC3D-INTERFACE.md']
     settings_manifest = ROOT/'settings-app/build.sha256'
     for line in settings_manifest.read_text().splitlines():
@@ -139,13 +160,11 @@ def main():
         subprocess.run(['node', '--check', str(stage/output)], check=True)
     (stage/'bin').mkdir(exist_ok=True)
     (stage/'bin/frida-inject').write_bytes(runtime)
-    # Magisk removes these root files after installation. Hash persistent payloads.
-    manifest = ''.join(sha(p.read_bytes())+'  '+p.relative_to(stage).as_posix()+'\n'
-                       for p in sorted(stage.rglob('*')) if p.is_file() and p.relative_to(stage).as_posix() not in ('customize.sh', 'README.md', 'config.sh'))
-    (stage/'payload.sha256').write_text(manifest)
+    write_manifest(stage)
     properties = dict(line.split('=', 1) for line in (ROOT/'module.prop').read_text().splitlines() if '=' in line)
     version = properties['version'].removesuffix('-experimental')
     archive(stage, f'firetv-av-v{version}.zip')
+    build_native_pcm(version)
 
 if __name__ == '__main__':
     main()

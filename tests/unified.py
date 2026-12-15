@@ -40,7 +40,7 @@ class Unified(unittest.TestCase):
             dest.write_bytes((ROOT/name).read_bytes())
         (self.module/'bin').mkdir()
         (self.module/'bin/frida-inject').write_text('test-runtime')
-        for payload in ('FireTVAV.apk', 'libfiretvav_iecpos.so', 'libfiretvav_pcmfloat.so'):
+        for payload in ('FireTVAV.apk', 'libfiretvav_iecpos.so'):
             (self.module/'bin'/payload).write_bytes(b'test-' + payload.encode())
         (self.module/'verify-firmware.sh').write_text('''
 verify_firmware() { FIRMWARE_PROFILE=test-profile; [ "${TEST_VERIFY:-yes}" = yes ]; }
@@ -181,28 +181,56 @@ flock() { return 0; }
         self.assertFalse((self.module/'policy-called').exists())
         self.assertFalse((self.module/'video/mvc3d-policy.txt').exists())
 
-    def test_post_fs_data_bitexact_pcm_only_when_on_and_on_cube(self):
+    def test_post_fs_data_leaves_hires_path_alone(self):
         (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
-        (self.module/'scripts/bitexact-pcm.sh').write_bytes((ROOT/'scripts/bitexact-pcm.sh').read_bytes())
-        stub = self.base/'stub'
-        stub.mkdir()
-        for name, body in (
-                ('resetprop', 'echo "$*" >> "$MODPATH/resetprop-calls"\n'
-                              '[ "$2" != highresaudio.enable ] || echo "$3" > "$MODPATH/hires-prop"\n'),
-                ('getprop', '[ "$1" != highresaudio.enable ] || cat "$MODPATH/hires-prop" 2>/dev/null\n'),
-                ('log', 'echo "log $*" >> "$MODPATH/log-calls"\n')):
-            (stub/name).write_text('#!/bin/sh\n' + body)
-            (stub/name).chmod(0o755)
-        for device, value, expected in (('gazelle', 1, '-n highresaudio.enable 1\n'),
-                                        ('gazelle', 0, None), ('karat', 1, None)):
-            (self.module/'resetprop-calls').unlink(missing_ok=True)
-            (self.module/'config.sh').write_text(f'ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_BITEXACT_PCM={value}\n')
-            result = self.run_shell('. "$MODPATH/post-fs-data.sh"', PATH=f'{stub}:{os.environ["PATH"]}',
-                                    TEST_DEVICE=device)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            calls = self.module/'resetprop-calls'
-            self.assertEqual(calls.read_text() if calls.exists() else None, expected, (device, value))
-        self.assertFalse((self.module/'log-calls').exists())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_NATIVE_RATE_PCM=1\n')
+        result = self.run_shell('resetprop() { touch "$MODPATH/resetprop-called"; }\n. "$MODPATH/post-fs-data.sh"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.module/'resetprop-called').exists())
+
+    def native_pcm(self, script, device='gazelle', setting=1, prop=''):
+        """Runs script after scripts/native-rate-pcm.sh, with highresaudio.enable kept in a file."""
+        (self.module/'scripts/native-rate-pcm.sh').write_bytes((ROOT/'scripts/native-rate-pcm.sh').read_bytes())
+        (self.module/'config.sh').write_text(f'ENABLE_FEL=1\nENABLE_NATIVE_RATE_PCM={setting}\n')
+        state = self.base/'state'
+        shutil.rmtree(state, ignore_errors=True)
+        state.mkdir()
+        (self.base/'prop').write_text(prop)
+        stubs = f'''
+getprop() {{ case "$1" in ro.product.device) echo {device};; highresaudio.enable) cat "{self.base}/prop";; esac; }}
+resetprop() {{ echo "$*" >> "{self.base}/resetprop-calls"
+    case "$*" in "-n highresaudio.enable 1") echo 1 > "{self.base}/prop";; "-d highresaudio.enable") : > "{self.base}/prop";; esac; }}
+. "$MODPATH/scripts/native-rate-pcm.sh"
+M="$MODPATH"; S="{state}"
+'''
+        (self.base/'resetprop-calls').unlink(missing_ok=True)
+        result = self.run_shell(stubs + script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.base/'resetprop-calls'
+        return result.stdout, (self.base/'prop').read_text().strip(), calls.read_text() if calls.exists() else ''
+
+    def test_native_rate_pcm_only_after_the_guard(self):
+        ready = 'native_pcm_event "$M" "$S" \'{"kind":"ready","time":1}\'\n'
+        guard = 'native_pcm_event "$M" "$S" \'{"kind":"hires-port-guard-installed","time":1}\'\n'
+        # Ready without the guard: stays off.
+        out, prop, calls = self.native_pcm(ready)
+        self.assertIn('stays off', out)
+        self.assertEqual((prop, calls), ('', ''))
+        # Guard, then ready: on, and marked as this module's; the runtime's end clears it.
+        out, prop, calls = self.native_pcm(guard + ready + '[ -f "$S/native-pcm" ] && echo marked\n')
+        self.assertIn('Native-rate PCM on', out)
+        self.assertIn('marked', out)
+        self.assertEqual((prop, calls), ('1', '-n highresaudio.enable 1\n'))
+        out, prop, calls = self.native_pcm(guard + ready + 'native_pcm_off "$S"\n[ -f "$S/native-pcm" ] || echo cleared\n')
+        self.assertIn('cleared', out)
+        self.assertEqual((prop, calls), ('', '-n highresaudio.enable 1\n-d highresaudio.enable\n'))
+        # Set by someone else: left alone, also at the end.
+        out, prop, calls = self.native_pcm(guard + ready + 'native_pcm_off "$S"\n', prop='1')
+        self.assertEqual((prop, calls), ('1', ''))
+        # Switched off, or not a Cube 3: nothing.
+        for device, setting in (('gazelle', 0), ('karat', 1)):
+            out, prop, calls = self.native_pcm(guard + ready, device=device, setting=setting)
+            self.assertEqual((out, prop, calls), ('', '', ''), (device, setting))
 
     def test_gazelle_fresh_install(self):
         result = self.install()
@@ -210,8 +238,8 @@ flock() { return 0; }
         for path in ('app/FireTVAV/FireTVAV.apk', 'vendor/lib/libfiretvav_iecpos.so'):
             self.assertEqual((self.module/'system'/path).read_bytes(),
                              (self.module/'bin'/Path(path).name).read_bytes())
-        self.assertEqual((self.module/'zygisk/armeabi-v7a.so').read_bytes(),
-                         (self.module/'bin/libfiretvav_pcmfloat.so').read_bytes())
+        # Magisk skips a module with a zygisk folder while Zygisk is off.
+        self.assertFalse((self.module/'zygisk').exists())
         self.assertTrue(os.access(self.module/'scripts/settings-event.sh', os.X_OK))
         self.assertFalse((self.module/'system/bin/aparam').exists())
         self.assertEqual(self.utility.read_bytes(), STOCK)
