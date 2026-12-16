@@ -16,11 +16,11 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int FILTERS = 7, RESET = 8;
-    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge"};
+    private static final int PCM = 7, MONO = 8, FILTERS = 9, RESET = 10;
+    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Picture filters", "Restore picture defaults"};
+        "Native-rate PCM over HDMI", "Mono movie tracks", "Picture filters", "Restore picture defaults"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -39,6 +39,8 @@ public final class SettingsActivity extends Activity {
     private String lastState = "";
 
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
+    // Rows on the Picture filters page: the four filters and Restore picture defaults.
+    private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == RESET; }
     private TextView text(int size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setTextSize(size); t.setTextColor(color);
@@ -69,8 +71,10 @@ public final class SettingsActivity extends Activity {
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i >= 3 && i != FILTERS ? 72 : 76));
-            box.topMargin = dp(8); page.addView(row, box);
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(filterRow(i) || i == MONO ? 72 : 76));
+            box.topMargin = dp(i == MONO ? 4 : 8);
+            if (i == MONO) box.leftMargin = dp(40);  // an option of native-rate PCM, drawn under it
+            page.addView(row, box);
             LinearLayout words = new LinearLayout(this); words.setOrientation(LinearLayout.VERTICAL);
             row.addView(words, new LinearLayout.LayoutParams(0,-2,1));
             labels[i] = text(21,LIGHT,true); labels[i].setText(names[i]); words.addView(labels[i]);
@@ -97,11 +101,16 @@ public final class SettingsActivity extends Activity {
     private void page(boolean filters, int focus) {
         picture = filters;
         title.setText(picture ? "Picture filters" : getTitle());
-        for (int i = 0; i < rows.length; i++) {
-            boolean onMain = i < 3 || i == FILTERS;
-            rows[i].setVisibility(onMain == picture ? View.GONE : View.VISIBLE);
-        }
+        showRows();
         rows[focus].requestFocus();
+    }
+    // Mono movie tracks is an option of native-rate PCM: shown only while that is on.
+    private boolean shown(int i) {
+        return filterRow(i) == picture && (i != MONO || available[PCM] && selected[PCM]);
+    }
+    private void showRows() {
+        if (!shown(MONO) && rows[MONO].isFocused()) rows[PCM].requestFocus();
+        for (int i = 0; i < rows.length; i++) rows[i].setVisibility(shown(i) ? View.VISIBLE : View.GONE);
     }
     @Override public void onBackPressed() {
         if (picture) page(false, FILTERS);
@@ -128,8 +137,26 @@ public final class SettingsActivity extends Activity {
             !s[3].equals(s[4]) ? "Reboot to apply" : selected[1] ? "Decoder hidden" : "Decoder available");
         details[2].setText(!s[5].equals(s[6]) ? "Fire OS setting differs from your selection" :
             selected[2] ? "Automatic prompt suppressed at startup" : "Fire OS can show the prompt at startup");
+        // Native-rate PCM is in this module; 16-bit and mono apps also need the Zygisk companion, which keeps the
+        // mono setting. Its status: none, pending, nozygisk, off (not loaded this boot) or on.
+        String pcm = s[2+PCM*2], companion = s[2+MONO*2], floatOnly = "For apps that play float. ";
+        available[MONO] = companion.equals("nozygisk") || companion.equals("off") || companion.equals("on");
+        details[PCM].setText(!available[PCM] ? "Cube 3 only" :
+            pcm.equals("starting") ? "Turns on once the audio runtime is ready, about a minute after boot" :
+            pcm.equals("noguard") ? "Off: the hi-res renderer fix can't be installed on this firmware" :
+            !pcm.equals(s[1+PCM*2]) ? "Reboot to apply" :
+            !selected[PCM] ? "Stereo and mono play through Android's mixer at 48 kHz" :
+            companion.equals("on") ? "PCM plays to HDMI at its own rate, bit for bit for most apps" :
+            companion.equals("none") ? floatOnly + "16-bit and mono need the companion module" :
+            companion.equals("pending") ? floatOnly + "Reboot to finish installing the companion" :
+            companion.equals("nozygisk") ? floatOnly + "The companion needs Zygisk: turn it on, then reboot" :
+            floatOnly + "The companion loads after a reboot");
+        values[MONO].setText(selected[MONO] ? "Center" : "Left and right");
+        details[MONO].setText(!available[MONO] ? "Needs the Zygisk companion module" :
+            !pcm.equals("1") || !companion.equals("on") ? "Applies once native-rate PCM and the companion are running" :
+            (selected[MONO] ? "Center channel" : "Left and right") + " over HDMI. Restart the player app after changing.");
         int overrides = 0;
-        for (int i = 3; i < keys.length; i++) {
+        for (int i = 3; i < PCM; i++) {
             if (selected[i]) overrides++;
             boolean stockOn = i == 3 || i == 6;
             String actual = s[2+i*2];
@@ -145,6 +172,7 @@ public final class SettingsActivity extends Activity {
             details[i].setText(hint);
         }
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
+        showRows();
         ready = true;
         feedback.setText(s[0].equals("ok") ? "" : "Could not apply the change. Check the status above.");
     }

@@ -288,6 +288,95 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.assertIn('no-record', out)
         self.assertEqual(prop, '0')
 
+    def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
+               zygisk=1, mono=0, companion_files=(), pending=False):
+        """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
+        and both config files. runtime: files in the runtime's state folder (ready, hires-guard)."""
+        base = self.base/'bridge'
+        shutil.rmtree(base, ignore_errors=True)
+        modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
+        ftav, native = modules/'firetv_passthrough', modules/'firetv_native_pcm'
+        for folder in (ftav/'scripts', ftav/'video', state, stubs):
+            folder.mkdir(parents=True)
+        script = (ROOT/'scripts/settings-event.sh').read_text()
+        for device_path, stub in (('/system/bin/content', stubs/'content'), ('/data/adb/magisk/magisk', stubs/'magisk'),
+                                  ('/dev/firetv_dtshd', state)):
+            assert device_path in script, device_path
+            script = script.replace(device_path, str(stub))
+        (ftav/'scripts/settings-event.sh').write_text(script)
+        config = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', f'ENABLE_NATIVE_RATE_PCM={setting}')
+        (ftav/'config.sh').write_text(config)
+        (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
+        (ftav/'video/verify-device.sh').write_text('verify_video_device() { return 1; }\n')
+        (ftav/'scripts/picture.sh').write_text('pq_init() { :; }\npq_options=\n')
+        for name in runtime:
+            (state/name).touch()
+        if companion:
+            native.mkdir()
+            (native/'module.prop').write_text('id=firetv_native_pcm\n')
+            (native/'config.sh').write_text((ROOT/'native-pcm/config.sh').read_text().replace(
+                'MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}'))
+            for name in companion_files:
+                (native/name).touch()
+        if pending:
+            (base/'adb/modules_update/firetv_native_pcm').mkdir(parents=True)
+            (base/'adb/modules_update/firetv_native_pcm/module.prop').write_text('id=firetv_native_pcm\n')
+        value = 'cat "$BASE/prop"' if prop is not None else ':'
+        if prop is not None:
+            (base/'prop').write_text(prop)
+        for name, body in (
+                ('getprop', f'case "$1" in ro.product.device) echo {device} ;; highresaudio.enable) {value} ;; esac'),
+                ('content', 'case "$*" in *"--method request"*) '
+                            'echo "Result: Bundle[{value=12345678-1234-1234-1234-123456789abc:$COMMAND}]" ;; '
+                            '*"--method result"*) echo "$9" > "$BASE/result" ;; esac'),
+                ('magisk', f'echo value={zygisk}')):
+            (stubs/name).write_text('#!/bin/sh\n' + body + '\n')
+            (stubs/name).chmod(0o755)
+        run = subprocess.run(['sh', str(ftav/'scripts/settings-event.sh'), 'x', 'x', 'module-request'],
+                             env={**os.environ, 'PATH': f'{stubs}:{os.environ["PATH"]}', 'BASE': str(base),
+                                  'COMMAND': command}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
+        return (fields[0], tuple(fields[-4:]), (ftav/'config.sh').read_text(),
+                (native/'config.sh').read_text() if companion else None)
+
+    def test_settings_bridge_native_rate_pcm(self):
+        # (saved native-rate, its status, saved mono, companion status)
+        cases = (
+            (dict(device='karat'), ('0', 'unavailable', '0', 'unavailable')),
+            (dict(), ('0', '0', '0', 'none')),
+            (dict(setting=1), ('1', 'starting', '0', 'none')),
+            (dict(setting=1, runtime=('ready',)), ('1', 'noguard', '0', 'none')),
+            (dict(setting=1, runtime=('ready', 'hires-guard')), ('1', '0', '0', 'none')),
+            (dict(setting=1, prop='1', runtime=('ready', 'hires-guard')), ('1', '1', '0', 'none')),
+            (dict(prop='1'), ('0', '1', '0', 'none')),
+            (dict(setting=1, prop='1', pending=True), ('1', '1', '0', 'pending')),
+            (dict(setting=1, prop='1', companion=True, zygisk=0), ('1', '1', '0', 'nozygisk')),
+            (dict(setting=1, prop='1', companion=True), ('1', '1', '0', 'off')),
+            (dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1), ('1', '1', '1', 'on')),
+            (dict(setting=1, prop='1', companion=True, companion_files=('active', 'disable')), ('1', '1', '0', 'none')),
+            (dict(setting=1, prop='1', companion=True, companion_files=('active', 'remove')), ('1', '1', '0', 'none')),
+        )
+        for options, expected in cases:
+            result, fields, _, _ = self.bridge(**options)
+            self.assertEqual((result, fields), ('ok', expected), options)
+        # Each switch edits only its own line, in its own module's config.
+        main = (ROOT/'config.sh').read_text()
+        companion = (ROOT/'native-pcm/config.sh').read_text()
+        result, fields, config, native = self.bridge('pcm1', companion=True, companion_files=('active',))
+        self.assertEqual((result, fields[0]), ('ok', '1'))
+        self.assertEqual(config, main.replace('ENABLE_NATIVE_RATE_PCM=0', 'ENABLE_NATIVE_RATE_PCM=1'))
+        self.assertEqual(native, companion)
+        result, fields, config, native = self.bridge('mono1', setting=1, companion=True, companion_files=('active',))
+        self.assertEqual((result, fields[2]), ('ok', '1'))
+        self.assertEqual(native, companion.replace('MONO_MOVIE_CENTER=0', 'MONO_MOVIE_CENTER=1'))
+        self.assertEqual(config, main.replace('ENABLE_NATIVE_RATE_PCM=0', 'ENABLE_NATIVE_RATE_PCM=1'))
+        result, fields, _, native = self.bridge('mono0', companion=True, mono=1)
+        self.assertEqual((result, fields[2], native), ('ok', '0', companion))
+        # Without the companion there is no mono setting to change.
+        result, fields, _, _ = self.bridge('mono1', setting=1)
+        self.assertEqual((result, fields[2:]), ('failed', ('0', 'none')))
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
