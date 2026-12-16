@@ -121,6 +121,146 @@ When enabled, Fire TV AV hides the decoder from apps and removes AC-4 from the
 reported HDMI formats. Let the module finish starting before opening Peacock.
 Peacock can then select DD+ Atmos on programs that offer it.
 
+## Native-rate PCM over HDMI
+
+Cube 3 only. This setting defaults to off. Run **one** of these ADB commands and
+run `adb reboot`.
+
+```sh
+# Turn on native-rate PCM
+adb shell "su -c 'sed -i s/^ENABLE_NATIVE_RATE_PCM=0/ENABLE_NATIVE_RATE_PCM=1/ /data/adb/modules/firetv_passthrough/config.sh'"
+
+# Turn off native-rate PCM (default)
+adb shell "su -c 'sed -i s/^ENABLE_NATIVE_RATE_PCM=1/ENABLE_NATIVE_RATE_PCM=0/ /data/adb/modules/firetv_passthrough/config.sh'"
+```
+
+When enabled, the module turns on Fire OS's hi-res PCM path (`highresaudio.enable`)
+once its runtime is ready, about a minute after boot, and only with the hi-res
+renderer fix below in place. Fire OS then sends float, 32-bit and above-48 kHz PCM
+from apps to HDMI at the stream's own rate, without Android's mixer, in stereo, 5.1
+or 7.1. 16-bit and float multichannel PCM take this path either way. Apps that
+already play float stereo need nothing else. Fire OS still mixes system sounds into
+the stream, and an app may resample before it writes.
+
+16-bit stereo at 44.1 and 48 kHz doesn't take the path: Android's mixer resamples
+44.1 kHz to 48 kHz. Neither does mono at any rate: the hi-res output has no
+1-channel layout, so the mixer copies mono to left and right as 16-bit at 48 kHz.
+
+### Zygisk companion for AudioTrack apps
+
+The companion is a separate Magisk module for apps that play through Java's
+`AudioTrack`: download the `firetv-av-native-pcm-v*.zip` asset from
+[Releases](https://github.com/signde/firetv-passthrough/releases), install it in
+Magisk and reboot. It needs **Zygisk**, turned on in the Magisk app's settings, and
+native-rate PCM on. Because it is a module of its own, Magisk
+skipping it while Zygisk is off leaves Fire TV AV running. Its library opens the
+tracks above, when they are media, as float in a layout the hi-res output takes,
+and converts each write, which is exact:
+
+- 16-bit stereo at 44.1 and 48 kHz: float stereo.
+- Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples
+  left and right, so the receiver's sound modes apply (Dolby Surround steers them
+  to the center speaker).
+
+It loads into apps only if native-rate PCM was on at boot, and converts a track
+only while the hi-res path is on. If Fire OS refuses the float track, the track
+opens as the app asked.
+
+Mono movie tracks (ones the player marks as movie content) can go to the center
+channel of a float 5.1 track instead, the other five channels silent, as a
+receiver plays a 1.0 film track. The receiver then has nothing to upmix. This
+applies while audio plays to HDMI; music and other mono tracks, and movie tracks
+while Bluetooth, USB or wired headphones are in use, stay left and right. Run the
+first command below and restart the player app; the second puts them back left and
+right (default).
+
+```sh
+# Mono movie tracks on the center channel
+adb shell "su -c 'sed -i s/^MONO_MOVIE_CENTER=0/MONO_MOVIE_CENTER=1/ /data/adb/modules/firetv_native_pcm/config.sh'"
+
+# Mono movie tracks left and right (default)
+adb shell "su -c 'sed -i s/^MONO_MOVIE_CENTER=1/MONO_MOVIE_CENTER=0/ /data/adb/modules/firetv_native_pcm/config.sh'"
+```
+
+### Apps
+
+Tested on PS7718.5826N in December 2026. An app update can change how an app plays
+audio, and apps not listed here were not tested.
+
+| App | Audio it plays | Native-rate PCM needs |
+| --- | --- | --- |
+| YouTube, BBC iPlayer, ITVX, NOS | Float stereo, 48 kHz | Fire TV AV only |
+| Wholphin FEL | Float at the file's rate (AAC at 48 kHz, FLAC at 44.1 kHz) | Fire TV AV only; the companion for mono films |
+| Amazon Music, HD on | Float, 192 kHz, also for 44.1 kHz songs (the app resamples them) | Fire TV AV only |
+| Amazon Music, HD off; VRT MAX | 16-bit stereo, 48 kHz | The companion |
+| Paramount+ | 16-bit stereo, 48 kHz | The companion (it converted the track; playback not tested since the mixer fix below) |
+| Spotify | 16-bit, 44.1 kHz, through OpenSL ES | Not covered: Android's mixer resamples it to 48 kHz |
+| Netflix, Prime Video, Apple TV, Disney+, Amazon Music Atmos songs | Dolby bitstream (AC-3, E-AC-3, E-AC-3 JOC) | Not affected: passthrough as before |
+
+Mono from any app needs the companion.
+
+On PS7718.5826N with a Denon AVR-X3900H:
+
+- With Zygisk off, Magisk skipped only the companion; Fire TV AV loaded, Dolby
+  Vision FEL with TrueHD Atmos played in Wholphin, and the hi-res path stayed off.
+  With Zygisk and native-rate PCM on, the runtime turned the hi-res path on once it
+  was ready with the renderer fix, about a minute after boot.
+- 16-bit stereo DTS-in-PCM test streams written by an app through Android's
+  `AudioTrack` decoded as DTS on the receiver: DTS-CD at 44.1 kHz and IEC 61937
+  at 48 kHz. With the hi-res path off, the same 44.1 kHz stream played as 16-bit
+  was resampled to 48 kHz and not decoded.
+- Captures of the data Fire OS's hi-res renderer writes to ALSA matched the
+  source bit for bit after the fade-in (below): 16-bit stereo at 44.1, 88.2, 96,
+  176.4 and 192 kHz; float stereo at 96 and 192 kHz; 16-bit and float 5.1 at
+  48 kHz and float 5.1 at 96 kHz; 16-bit 7.1 at 44.1, 96 and 192 kHz and float 7.1
+  at 192 kHz. HDMI carried L-PCM at the source's rate and channel count. With the
+  companion module, 16-bit stereo at 44.1, 48 and 96 kHz and float stereo at 48 kHz
+  matched again.
+- Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
+  same exact samples left and right. Movie tracks with the setting at 1, 16-bit at
+  48 kHz and float at 192 kHz, reached it as an exact center channel of 5.1, the
+  other five channels zero; at 0, the 16-bit 48 kHz movie track went left and right,
+  exact; with the companion module, the 16-bit 48 kHz music and movie tracks again
+  went left and right, exact. A mono film in Wholphin (float, 48 kHz) played from the center speaker
+  only at 1, and as PCM stereo at 0. Not tested: movie tracks while Bluetooth, USB
+  or wired headphones are in use.
+- Fire OS orders 7.1 differently by format: 16-bit 7.1 reaches ALSA with Android's
+  back and side surround pairs swapped, float 7.1 unchanged. It does the same with
+  the hi-res path off (stock), so native-rate PCM doesn't change it. Which of the two
+  matches the speakers was not tested. Stereo and 5.1 keep their order.
+
+Fire OS's hi-res renderer also takes Android's mixer output (system sounds and apps
+that play through the mixer) while a stream plays on it. When that stream closed
+while the mixer was playing, Fire OS's audio HAL freed the mixer's renderer buffer
+while the mixer still waited on it, and all mixer audio stopped until the audio HAL
+restarted. The module's runtime skips that release while the mixer is writing, and
+the mixer releases the buffer itself on its next write. The runtime does this
+whether or not native-rate PCM is on, because multichannel PCM uses the same
+renderer. Native-rate PCM waits for it: the runtime turns the hi-res path on only
+once this fix is in the audio HAL. Before that, or if the fix can't be installed on
+a firmware, new stereo tracks use Android's mixer as on stock. When the runtime
+ends, it puts `highresaudio.enable` back as it found it, or removes it if it wasn't
+set; if that fails, it tries again before it next attaches to the audio HAL.
+On PS7718.5826N, a test app's 16-bit tone through the mixer kept playing while a float
+stereo stream on the hi-res path opened and closed 20 times, and with native-rate PCM
+off while a 16-bit 5.1 stream did. Without this, it stopped at the first close.
+
+Limitations:
+
+- Fire OS fades in the first 1536 frames (35 ms at 44.1 kHz, 8 ms at 192 kHz)
+  each time the output opens.
+- Only apps that write through Android's Java `AudioTrack` are converted. 16-bit
+  stereo from OpenSL ES or AAudio still goes through the mixer.
+- Native-rate PCM changes take a reboot. Apps read the mono setting when they
+  start: restart them after changing it.
+- While system sounds or other mixer audio play, Fire OS mixes them into the hi-res
+  output, resampled to its rate (with a 96 kHz stream, a 48 kHz test tone through
+  the mixer came out at its own level, and everything else at -98 dBFS).
+- Lip sync was correct in YouTube, BBC iPlayer and Wholphin (a stereo AAC sync
+  test), which write float and take this path without the library, and in VRT MAX,
+  whose 16-bit audio the library converts. Not tested: samples while an app changes
+  its own volume.
+
 ## Dolby Vision FEL
 
 On Cube 3, a compatible player supplies both layers of the Profile 7 stream. The Cube
@@ -207,7 +347,10 @@ at 192 kHz.
    In Nova, choose **system passthrough**.
 2. Download the `firetv-av-v*.zip` module asset from [Releases](https://github.com/signde/firetv-passthrough/releases).
    Install it in Magisk and reboot. You can install it over previous versions.
-3. Wait about a minute after boot before starting playback.
+3. Optional, Cube 3 only: for [native-rate PCM](#native-rate-pcm-over-hdmi) from apps
+   that play 16-bit stereo or mono, also install the `firetv-av-native-pcm-v*.zip`
+   asset from the same page and turn on Zygisk in Magisk's settings.
+4. Wait about a minute after boot before starting playback.
 
 If you use the separate Dolby, DTS, or video modules, the installer disables them.
 Once playback works, you can remove them. To go back to those modules, disable Fire

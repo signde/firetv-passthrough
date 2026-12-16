@@ -181,12 +181,121 @@ flock() { return 0; }
         self.assertFalse((self.module/'policy-called').exists())
         self.assertFalse((self.module/'video/mvc3d-policy.txt').exists())
 
+    def test_post_fs_data_leaves_hires_path_alone(self):
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_FEL=1\nENABLE_MVC3D=0\nENABLE_NATIVE_RATE_PCM=1\n')
+        result = self.run_shell('resetprop() { touch "$MODPATH/resetprop-called"; }\n. "$MODPATH/post-fs-data.sh"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.module/'resetprop-called').exists())
+
+    def native_pcm(self, script, device='gazelle', setting=1, prop=None):
+        """Runs script after scripts/native-rate-pcm.sh, with highresaudio.enable kept in a file (None: absent).
+
+        resetprop changes nothing and fails while the file $FAIL exists."""
+        (self.module/'scripts/native-rate-pcm.sh').write_bytes((ROOT/'scripts/native-rate-pcm.sh').read_bytes())
+        (self.module/'config.sh').write_text(f'ENABLE_FEL=1\nENABLE_NATIVE_RATE_PCM={setting}\n')
+        state = self.base/'state'
+        shutil.rmtree(state, ignore_errors=True)
+        state.mkdir()
+        value = self.base/'prop'
+        value.unlink(missing_ok=True)
+        if prop is not None:
+            value.write_text(prop)
+        stubs = f'''
+getprop() {{
+    case "$1" in
+        ro.product.device) echo {device} ;;
+        highresaudio.enable) cat "{value}" 2>/dev/null; echo ;;
+        '') echo '[ro.product.device]: [{device}]'
+            [ ! -f "{value}" ] || echo "[highresaudio.enable]: [$(cat "{value}")]" ;;
+    esac
+}}
+resetprop() {{
+    echo "$*" >> "{self.base}/resetprop-calls"
+    [ ! -f "$FAIL" ] || return 1
+    case "$1 $2" in
+        "-n highresaudio.enable") printf %s "$3" > "{value}" ;;
+        "-d highresaudio.enable") rm -f "{value}" ;;
+    esac
+}}
+. "$MODPATH/scripts/native-rate-pcm.sh"
+M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
+'''
+        (self.base/'resetprop-calls').unlink(missing_ok=True)
+        (self.base/'resetprop-fails').unlink(missing_ok=True)
+        result = self.run_shell(stubs + script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.base/'resetprop-calls'
+        return (result.stdout, value.read_text() if value.exists() else None,
+                calls.read_text() if calls.exists() else '')
+
+    READY = 'native_pcm_event "$M" "$S" \'{"kind":"ready","time":1}\'\n'
+    GUARD = 'native_pcm_event "$M" "$S" \'{"kind":"hires-port-guard-installed","time":1}\'\n'
+
+    def test_native_rate_pcm_only_after_the_guard(self):
+        ready, guard = self.READY, self.GUARD
+        # Ready without the guard: stays off.
+        out, prop, calls = self.native_pcm(ready)
+        self.assertIn('stays off', out)
+        self.assertEqual((prop, calls), (None, ''))
+        # Guard, then ready: on, with a record of what it was; the runtime's end deletes it again.
+        out, prop, calls = self.native_pcm(guard + ready + 'cat "$S/native-pcm"\n')
+        self.assertIn('Native-rate PCM on', out)
+        self.assertIn('unset', out)
+        self.assertEqual((prop, calls), ('1', '-n highresaudio.enable 1\n'))
+        out, prop, calls = self.native_pcm(guard + ready + 'native_pcm_stop "$S"\n[ -f "$S/native-pcm" ] || echo cleared\n')
+        self.assertIn('Native-rate PCM off', out)
+        self.assertIn('cleared', out)
+        self.assertEqual((prop, calls), (None, '-n highresaudio.enable 1\n-d highresaudio.enable\n'))
+        # Already 1: left alone, also at the end.
+        out, prop, calls = self.native_pcm(guard + ready + 'native_pcm_stop "$S"\n', prop='1')
+        self.assertEqual((prop, calls), ('1', ''))
+        # Switched off, or not a Cube 3: nothing.
+        for device, setting in (('gazelle', 0), ('karat', 1)):
+            out, prop, calls = self.native_pcm(guard + ready, device=device, setting=setting)
+            self.assertEqual((out, prop, calls), ('', None, ''), (device, setting))
+
+    def test_native_rate_pcm_puts_back_the_value_it_found(self):
+        script = self.GUARD + self.READY + 'native_pcm_stop "$S"\n[ -f "$S/native-pcm" ] || echo cleared\n'
+        for before in ('0', 'false', 'true', ''):
+            out, prop, calls = self.native_pcm(script, prop=before)
+            self.assertIn('Native-rate PCM on', out)
+            self.assertIn('cleared', out)
+            self.assertEqual((prop, calls), (before, f'-n highresaudio.enable 1\n-n highresaudio.enable {before}\n'),
+                             before)
+
+    def test_native_rate_pcm_keeps_its_record_until_cleanup_works(self):
+        script = (self.GUARD + self.READY +
+                  'touch "$FAIL"\n'
+                  'native_pcm_stop "$S" || echo failed\n'
+                  '[ -f "$S/native-pcm" ] && echo "kept, now $(getprop highresaudio.enable)"\n'
+                  'rm "$FAIL"\n' + self.READY +
+                  'native_pcm_stop "$S" && [ ! -f "$S/native-pcm" ] && echo cleared\n')
+        for before, undo in ((None, '-d highresaudio.enable'), ('0', '-n highresaudio.enable 0')):
+            out, prop, calls = self.native_pcm(script, prop=before)
+            self.assertIn("could not put highresaudio.enable back (now '1'); kept its record", out)
+            self.assertIn('failed', out)
+            self.assertIn('kept, now 1', out)
+            self.assertEqual(out.count('Native-rate PCM on'), 2)
+            self.assertIn('cleared', out)
+            # The second ready keeps the first record, so the original value comes back.
+            self.assertEqual((prop, calls), (before, f'-n highresaudio.enable 1\n{undo}\n'
+                                                     f'-n highresaudio.enable 1\n{undo}\n'), before)
+        # Setting it fails: nothing left to undo.
+        out, prop, calls = self.native_pcm('touch "$FAIL"\n' + self.GUARD + self.READY +
+                                           '[ -f "$S/native-pcm" ] || echo no-record\n', prop='0')
+        self.assertIn('could not set highresaudio.enable', out)
+        self.assertIn('no-record', out)
+        self.assertEqual(prop, '0')
+
     def test_gazelle_fresh_install(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         for path in ('app/FireTVAV/FireTVAV.apk', 'vendor/lib/libfiretvav_iecpos.so'):
             self.assertEqual((self.module/'system'/path).read_bytes(),
                              (self.module/'bin'/Path(path).name).read_bytes())
+        # Magisk skips a module with a zygisk folder while Zygisk is off.
+        self.assertFalse((self.module/'zygisk').exists())
         self.assertTrue(os.access(self.module/'scripts/settings-event.sh', os.X_OK))
         self.assertFalse((self.module/'system/bin/aparam').exists())
         self.assertEqual(self.utility.read_bytes(), STOCK)
@@ -197,6 +306,7 @@ flock() { return 0; }
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((self.module/'system/app').exists())
             self.assertFalse((self.module/'system/vendor').exists())
+            self.assertFalse((self.module/'zygisk').exists())
             overlay = self.module/'system/bin/aparam'
             self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), FIXED)
             self.assertEqual(overlay.stat().st_mode & 0o777, 0o755)

@@ -55,6 +55,15 @@ Run `tools/build-iec-position.sh` with `ANDROID_NDK_HOME` set to Android NDK r28
 `bin/libfiretvav_iecpos.so`. The helper uses the ARM32 Android 9 audio stream interface.
 Run the position tests on the host with `cc -Isrc/iec-position tests/iecpos_test.c src/iec-position/iecpos.c -o /tmp/ftav-iec-test && /tmp/ftav-iec-test`.
 
+## Cube 3 native-rate PCM companion
+
+Run `tools/build-pcm-float.sh` with `ANDROID_NDK_HOME` set to Android NDK r28c to rebuild
+`bin/libfiretvav_pcmfloat.so`. It is a Zygisk module library (API 4) for ARM32 Android 9. `build.py`
+packages it as `zygisk/armeabi-v7a.so` in a separate module, `dist/firetv-av-native-pcm-v*.zip`, with the
+files in `native-pcm/`; the main module carries no Zygisk library. Run its host tests with
+`tests/pcm-float.sh` (host C++ compiler with AddressSanitizer, and `ANDROID_NDK_HOME` for `jni.h`), and the
+companion's install tests with `python3 tests/native-pcm.py`. `tests/package.py` checks both zips.
+
 ## Fire TV AV app
 
 The module packages the signed APK in `bin/FireTVAV.apk`. To rebuild,

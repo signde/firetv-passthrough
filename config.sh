@@ -12,6 +12,11 @@ ENABLE_MVC3D_APP_DECODER=1
 HIDE_AC4_DECODER=0
 # Suppress the automatic missing-remote prompt at startup (Cube 3 only).
 HIDE_REMOTE_PROMPT=0
+# Native-rate PCM over HDMI (Cube 3 only). 1: turns on Fire OS's hi-res PCM path once the audio runtime is ready,
+# about a minute after boot. Apps' float stereo and 32-bit or above-48 kHz PCM then play to HDMI at their own rate
+# instead of through Android's mixer and its resampling to 48 kHz. Multichannel PCM takes this path either way.
+# 16-bit stereo at 44.1 or 48 kHz and mono need the Zygisk companion module (README). Reboot after changing.
+ENABLE_NATIVE_RATE_PCM=0
 # Cube 3 picture filters. 0 leaves the Fire OS setting alone at startup.
 DISABLE_DEBLOCKING=0
 ENABLE_TEMPORAL_NR=0

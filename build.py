@@ -16,8 +16,8 @@ def require_hash(data, expected, label):
     if actual != expected:
         raise ValueError(f"{label}: unexpected SHA256 {actual}")
 
-def stage_files(names):
-    stage = ROOT / '.build/module'
+def stage_files(names, folder='module'):
+    stage = ROOT / '.build' / folder
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
@@ -28,6 +28,32 @@ def stage_files(names):
     for script in sorted(stage.rglob('*.sh')):
         subprocess.run(['sh', '-n', str(script)], check=True)
     return stage
+
+def write_manifest(stage):
+    # Magisk removes these root files after installation. Hash persistent payloads.
+    manifest = ''.join(sha(p.read_bytes())+'  '+p.relative_to(stage).as_posix()+'\n'
+                       for p in sorted(stage.rglob('*')) if p.is_file() and p.relative_to(stage).as_posix() not in ('customize.sh', 'README.md', 'config.sh'))
+    (stage/'payload.sha256').write_text(manifest)
+
+def build_native_pcm(version):
+    """The Zygisk companion: a module of its own, so Magisk with Zygisk off skips only it."""
+    properties = dict(line.split('=', 1) for line in (ROOT/'native-pcm/module.prop').read_text().splitlines() if '=' in line)
+    if properties['version'].removesuffix('-experimental') != version:
+        raise ValueError('native-pcm/module.prop: version differs from module.prop')
+    for line in (ROOT/'src/pcm-float/build.sha256').read_text().splitlines():
+        digest, rel = line.split()
+        require_hash((ROOT/rel).read_bytes(), digest, rel)
+    names = ['LICENSE', 'src/pcm-float/build.sha256', 'tools/build-pcm-float.sh']
+    names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'src/pcm-float').glob('*.[ch]pp'))]
+    stage = stage_files(names, 'native-pcm')
+    for name in ('module.prop', 'customize.sh', 'post-fs-data.sh', 'config.sh'):
+        shutil.copyfile(ROOT/'native-pcm'/name, stage/name)
+        if name.endswith('.sh'):
+            subprocess.run(['sh', '-n', str(stage/name)], check=True)
+    (stage/'zygisk').mkdir()
+    shutil.copyfile(ROOT/'bin/libfiretvav_pcmfloat.so', stage/'zygisk/armeabi-v7a.so')
+    write_manifest(stage)
+    archive(stage, f'firetv-av-native-pcm-v{version}.zip')
 
 def archive(stage, name):
     dest = ROOT / 'dist' / name
@@ -84,7 +110,7 @@ def main():
              'tools/build-karat-audio-profiles.py', 'src/karat-mode.js', 'src/karat-capabilities.js',
              'bin/gazelle-hdmi-profiles.dex', 'src/GazelleHdmiProfiles.java', 'tools/build-gazelle-hdmi-profiles.sh', 'module.prop', 'service.sh', 'post-fs-data.sh', 'customize.sh', 'action.sh', 'README.md', 'config.sh',
              'verify-firmware.sh', 'src/native.c',
-             'src/agent.js', 'src/karat.js', 'src/gazelle-mode.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'LICENSE', 'NOTICE.md', 'CHANGELOG.md', 'build.py', 'build-video.sh']
+             'src/agent.js', 'src/karat.js', 'src/gazelle-mode.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'src/gazelle-hires-ports.js', 'LICENSE', 'NOTICE.md', 'CHANGELOG.md', 'build.py', 'build-video.sh']
     names += [p.relative_to(ROOT).as_posix() for directory in ('firmware', 'licenses', 'third_party', 'scripts', 'video', 'src/fel', 'src/mvc3d')
               for p in sorted((ROOT/directory).rglob('*')) if p.is_file() and 'node_modules' not in p.parts and '__pycache__' not in p.parts and not any(part.startswith('.') for part in p.relative_to(ROOT).parts) and not ('src' in p.relative_to(ROOT).parts and p.suffix == '.ko') and p.suffix not in ('.pyc', '.pyo', '.o', '.cmd', '.mod') and p.name not in ('Module.symvers', 'modules.order', 'dvfel.mod.c', 'mvc3d.mod.c', 'gazelle_link.mod.c')]
     # Leftover HDR experiments must not enter the audio/FEL package.
@@ -124,6 +150,7 @@ def main():
             source += (ROOT/'src/gazelle-mode.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-dsp.js').read_text() + '\n'
             source += (ROOT/'src/gazelle-truehd.js').read_text() + '\n'
+            source += (ROOT/'src/gazelle-hires-ports.js').read_text() + '\n'
         else:
             source += (ROOT/'src/karat-mode.js').read_text() + '\n'
             source += (ROOT/'src/karat-capabilities.js').read_text() + '\n'
@@ -133,13 +160,11 @@ def main():
         subprocess.run(['node', '--check', str(stage/output)], check=True)
     (stage/'bin').mkdir(exist_ok=True)
     (stage/'bin/frida-inject').write_bytes(runtime)
-    # Magisk removes these root files after installation. Hash persistent payloads.
-    manifest = ''.join(sha(p.read_bytes())+'  '+p.relative_to(stage).as_posix()+'\n'
-                       for p in sorted(stage.rglob('*')) if p.is_file() and p.relative_to(stage).as_posix() not in ('customize.sh', 'README.md', 'config.sh'))
-    (stage/'payload.sha256').write_text(manifest)
+    write_manifest(stage)
     properties = dict(line.split('=', 1) for line in (ROOT/'module.prop').read_text().splitlines() if '=' in line)
     version = properties['version'].removesuffix('-experimental')
     archive(stage, f'firetv-av-v{version}.zip')
+    build_native_pcm(version)
 
 if __name__ == '__main__':
     main()
