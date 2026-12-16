@@ -214,6 +214,10 @@ format its stream really has, so a 16-bit stream can't be converted without the
 app noticing. AAudio's default format is float, which can use the
 high-resolution output without the companion.
 
+Fire OS has one high-resolution output, and a track keeps it while it is paused.
+With one player paused, the next app's stereo therefore goes through the mixer.
+Force-stop the paused player to free the output.
+
 ### Mono movie tracks
 
 To send dialogue to the center speaker, open **Fire TV AV → Mono movie tracks**
@@ -245,7 +249,8 @@ audio, and apps not listed here were not tested.
 | Amazon Music, HD on | Float, 192 kHz, also for 44.1 kHz songs (the app resamples them) | Fire TV AV only |
 | Amazon Music, HD off; VRT MAX | 16-bit stereo, 48 kHz | The companion |
 | Paramount+ | 16-bit stereo, 48 kHz | The companion (it converted the track; playback not tested since the mixer fix below) |
-| Spotify | 16-bit, 44.1 kHz, through OpenSL ES | The companion (not tested yet) |
+| Spotify | 16-bit stereo, 44.1 kHz, through OpenSL ES | The companion. Spotify keeps the track it opened when it started: if it started before the hi-res path was on (about a minute and a half after boot), force-stop it and open it again |
+| VLC 3.6.5 | 16-bit stereo at the file's rate, through OpenSL ES | The companion. VLC resamples some audio itself to keep its clock, so its output is not bit-exact |
 | Netflix, Prime Video, Apple TV, Disney+, Amazon Music Atmos songs | Dolby bitstream (AC-3, E-AC-3, E-AC-3 JOC) | Not affected: passthrough as before |
 
 ### Playback tests
