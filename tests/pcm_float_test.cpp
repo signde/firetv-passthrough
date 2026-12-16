@@ -96,17 +96,20 @@ int failures = 0;
         }                                                                    \
     } while (0)
 
-// AudioTrack::set: records each call, fails a float open when floatFails.
+// AudioTrack::set: records each call, fails a float open when floatFails, and, as Android 9's does, a negative
+// notificationFrames without the fast flag.
 struct SetCall {
     uint32_t format, channelMask, flags;
     void *cbf;
+    int32_t notificationFrames;
 };
 std::vector<SetCall> setCalls;
 bool floatFails = false;
 int fakeSet(void *, int, uint32_t, uint32_t format, uint32_t channelMask, size_t, uint32_t flags, void *cbf, void *,
-            int32_t, void *const *, bool, int, int, const void *, uint32_t, int, const audio_attributes_t *, bool,
-            float, int) {
-    setCalls.push_back({format, channelMask, flags, cbf});
+            int32_t notificationFrames, void *const *, bool, int, int, const void *, uint32_t, int,
+            const audio_attributes_t *, bool, float, int) {
+    setCalls.push_back({format, channelMask, flags, cbf, notificationFrames});
+    if (notificationFrames < 0 && !(flags & 0x4)) return -22;
     return floatFails && format == kFormatPcmFloat ? -22 : 0;
 }
 
@@ -344,13 +347,14 @@ void setSource(const std::vector<T> &samples) {
     replying = false;
 }
 
-// libwilhelm's constructor call as Fire OS makes it: no attributes, transfer default, the player as user, and
-// fast and raw output flags (performance mode latency, the default).
+// libwilhelm's constructor call as Fire OS makes it: no attributes, transfer default, the player as user, fast and
+// raw output flags (performance mode latency, the default), and with the fast flag notificationFrames -4 (minus its
+// four buffers), else 0.
 void *openSles(void *track, uint32_t rate, uint32_t format, uint32_t mask, uint32_t flags = 0x104,
                CallbackFn cbf = slesApp, int stream = kStreamMusic, const audio_attributes_t *attributes = nullptr,
                int transferType = kTransferDefault) {
-    return hookedConstruct(track, stream, rate, format, mask, 0, flags, cbf, track, -4, 0, transferType, nullptr,
-                           static_cast<uint32_t>(-1), -1, attributes, false, 1.0f, 0);
+    return hookedConstruct(track, stream, rate, format, mask, 0, flags, cbf, track, (flags & 0x4) ? -4 : 0, 0,
+                           transferType, nullptr, static_cast<uint32_t>(-1), -1, attributes, false, 1.0f, 0);
 }
 
 // AudioTrack's thread asking the last opened track's callback for `frames` frames of `outFrame` bytes: returns the
@@ -374,6 +378,7 @@ void testOpenSl() {
     CHECK(openSles(&a, 44100, kFormatPcm16, kChannelOutStereo) == &a);
     CHECK(setCalls.size() == 1 &&
           opened(setCalls[0], kFormatPcmFloat, kChannelOutStereo, 0, convertingCallback<kStereo16>));
+    CHECK(setCalls[0].notificationFrames == 0);  // not -4: no longer a fast track
     CHECK(kindOf(&a) == kNone);  // not a Java track: nothing to forget
     setSource(std::vector<int16_t>{-32768, 32767, 1, -1, 5, 6});
     CHECK(pull(&a, 3, 8) == 24 && lastAsked == 12 && lastUser == &a);

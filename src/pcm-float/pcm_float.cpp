@@ -21,11 +21,12 @@
 //
 // OpenSL ES buffer queue players get the same conversion. libwilhelm creates a player's AudioTrack with the
 // constructor hooked here (through libwilhelm's PLT), and the constructor calls set() through libaudioclient's own
-// PLT. That set() call opens a qualifying track as float, with output flags 0 like a Java track (the Cube's HDMI
-// output has no fast mixer, so a fast request was denied anyway), and with a callback around libwilhelm's: libwilhelm
-// fills a buffer in the player's format, which is converted into the track's. libwilhelm still sees the track it
-// asked for. AAudio is left alone: its legacy path reads the format and channel count back from its AudioTrack and
-// reports them to the app, and its default format, float, takes the hi-res path already.
+// PLT. That set() call opens a qualifying track as float, as a player in performance mode none, with output flags 0
+// like a Java track (the Cube's HDMI output has no fast mixer, so a fast request was denied anyway), and with a
+// callback around libwilhelm's: libwilhelm fills a buffer in the player's format, which is converted into the
+// track's. libwilhelm still sees the track it asked for. AAudio is left alone: its legacy path reads the format and
+// channel count back from its AudioTrack and reports them to the app, and its default format, float, takes the
+// hi-res path already.
 
 #include <android/log.h>
 #include <fcntl.h>
@@ -467,9 +468,12 @@ int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t fo
     if (kind != kNone) {
         pthread_setspecific(slesKey, nullptr);
         uint32_t mask = outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
-        // frameCount and notificationFrames count frames, which stay the same.
+        // Opened as libwilhelm opens a player in performance mode none: output flags 0, and notificationFrames 0 in
+        // place of a negative count (sub-buffers per buffer, which set() takes only for a fast track). frameCount and
+        // a positive notificationFrames count frames, which stay the same.
+        int32_t notification = notificationFrames < 0 ? 0 : notificationFrames;
         int status = origClientSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, 0,
-                                   reinterpret_cast<void *>(callbackFor(kind)), user, notificationFrames, sharedBuffer,
+                                   reinterpret_cast<void *>(callbackFor(kind)), user, notification, sharedBuffer,
                                    threadCanCallJava, sessionId, transferType, offloadInfo, uid, pid, attributes,
                                    doNotReconnect, maxRequiredSpeed, selectedDeviceId);
         if (status == 0) {

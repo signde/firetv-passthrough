@@ -272,6 +272,13 @@ The following tests used PS7718.5826N and a Denon AVR-X3900H.
   at 192 kHz. HDMI carried L-PCM at the source's rate and channel count. With the
   companion module, 16-bit stereo at 44.1, 48 and 96 kHz and float stereo at 48 kHz
   matched again.
+- OpenSL ES, from a test app with the companion: 16-bit stereo at 44.1 kHz (with
+  each performance mode: latency, latency with effects, power saving and none) and
+  at 48 kHz, and 16-bit mono at 44.1 kHz (the same samples left and right), matched
+  after the fade-in. Float stereo at 44.1 kHz took the hi-res path without
+  conversion and matched. AAudio float stereo at 44.1 kHz (AAudio's default format)
+  matched with or without the companion; AAudio 16-bit stereo went through the mixer
+  at 48 kHz, as stated below.
 - Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
   same exact samples left and right. Movie tracks with the setting at 1, 16-bit at
   48 kHz and float at 192 kHz, reached it as an exact center channel of 5.1, the
