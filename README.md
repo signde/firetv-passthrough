@@ -8,6 +8,20 @@ Profile 7 Full Enhancement Layer (FEL) playback in compatible players.
 
 [Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
 
+**Use at your own risk. If it breaks, you keep both pieces.**
+
+## Which ZIP do I need?
+
+Download the module ZIPs from [Releases](https://github.com/signde/firetv-passthrough/releases).
+
+| File | Who needs it |
+| --- | --- |
+| `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm-over-hdmi) for float stereo and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
+| `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack apps](#zygisk-companion-for-audiotrack-apps). Requires Zygisk. |
+
+For audio passthrough or Dolby Vision FEL, the main ZIP is all you need.
+You can leave Zygisk, native-rate PCM and the overlay off.
+
 ## Audio passthrough
 
 With **Best Available** selected, Fire OS can render DD/DD+ as Dolby MAT. Fire TV AV
@@ -58,7 +72,8 @@ Set it back to `0` and reboot to restore the automatic prompt.
 
 ## Developer Tools audio overlay
 
-On a Cube 3 with Amazon System Status Monitor 5.01, turn on **Developer Tools
+If the video panel updates but the audio panel stays blank or stuck, try this
+option on a Cube 3 with Amazon System Status Monitor 5.01. Turn on **Developer Tools
 audio overlay** in Fire TV AV. Then open Amazon's Developer Tools Menu and turn
 on [Advanced Options](https://developer.amazon.com/docs/fire-tv/developer-tools#advanced_options).
 The Fire TV AV option defaults to off. You can change it without rebooting.
@@ -70,7 +85,8 @@ option to stop the watcher too.
 For direct passthrough, `DD out (5.1)` means Android reports a 5.1 Dolby Digital
 output track. The channel layout can differ from the source or the receiver's
 speaker configuration. A tilde marks a bitrate estimate from compressed bytes
-sent over the last few seconds. Allow a few updates after starting or seeking.
+sent over the last few seconds. For example, a 640 kbps DD+ track read about
+636 to 642 kbps in testing. Allow a few updates after starting or seeking.
 
 When an app decodes to PCM, the panel uses the active player's decoder details
 when available. A player that packs its own IEC 61937 stream can hide the codec
@@ -143,10 +159,18 @@ Peacock can then select DD+ Atmos on programs that offer it.
 
 ## Native-rate PCM over HDMI
 
-Cube 3 only. This setting defaults to off. In **Fire TV AV**, select
-**Native-rate PCM over HDMI** and reboot. The app shows **Reboot to apply** until
-you do. To set it from your computer instead, run **one** of these ADB commands
-and run `adb reboot`.
+On Cube 3, this option lets compatible players send PCM at the sample rate
+they give Fire OS. A player that sends 44.1 kHz float stereo can keep 44.1 kHz
+over HDMI. If the player already resampled the track, Fire TV AV cannot recover
+the original rate. Dolby and DTS bitstream passthrough work with this option off.
+
+Native-rate PCM is **off by default**. In **Fire TV AV**, turn on **Native-rate PCM
+over HDMI** and reboot. Wait about a minute before starting playback. If you
+also want the [Zygisk companion](#zygisk-companion-for-audiotrack-apps), install
+it and enable Zygisk before that reboot.
+
+To change the setting from a computer, run one of these commands followed by
+`adb reboot`.
 
 ```sh
 # Turn on native-rate PCM
@@ -156,51 +180,43 @@ adb shell "su -c 'sed -i s/^ENABLE_NATIVE_RATE_PCM=0/ENABLE_NATIVE_RATE_PCM=1/ /
 adb shell "su -c 'sed -i s/^ENABLE_NATIVE_RATE_PCM=1/ENABLE_NATIVE_RATE_PCM=0/ /data/adb/modules/firetv_passthrough/config.sh'"
 ```
 
-When enabled, the module turns on Fire OS's hi-res PCM path (`highresaudio.enable`)
-once its runtime is ready, about a minute after boot, and only with the hi-res
-renderer fix below in place. Fire OS then sends float, 32-bit and above-48 kHz PCM
-from apps to HDMI at the stream's own rate, without Android's mixer, in stereo, 5.1
-or 7.1. 16-bit and float multichannel PCM take this path either way. Apps that
-already play float stereo need nothing else. Fire OS still mixes system sounds into
-the stream, and an app may resample before it writes.
-
-16-bit stereo at 44.1 and 48 kHz doesn't take the path: Android's mixer resamples
-44.1 kHz to 48 kHz. Neither does mono at any rate: the hi-res output has no
-1-channel layout, so the mixer copies mono to left and right as 16-bit at 48 kHz.
+Fire TV AV sets `highresaudio.enable` only after the [mixer fix](#mixer-recovery)
+is active. Float stereo, 32-bit PCM and PCM above 48 kHz can then use the
+high-resolution output. Fire OS can still mix in system sounds. Supported 5.1
+and 7.1 PCM tracks already use this output with the setting off.
 
 ### Zygisk companion for AudioTrack apps
 
-The companion is a separate Magisk module for apps that play through Java's
-`AudioTrack`: download the `firetv-av-native-pcm-v*.zip` asset from
-[Releases](https://github.com/signde/firetv-passthrough/releases), install it in
-Magisk and reboot. It needs **Zygisk**, turned on in the Magisk app's settings, and
-native-rate PCM on. Because it is a module of its own, Magisk
-skipping it while Zygisk is off leaves Fire TV AV running. Under **Native-rate PCM
-over HDMI**, Fire TV AV shows whether you need to install the companion, enable
-Zygisk or reboot. **Companion enabled** means Zygisk is enabled and the companion
-was configured at startup. A player can still resample audio or use a different
-output path.
+Android’s mixer normally plays 16-bit stereo at 48 kHz and copies mono to left
+and right. To keep the source rate for those tracks in apps that use Java
+`AudioTrack`, install `firetv-av-native-pcm-v*.zip` from the same release as
+the main module. Turn on **Zygisk** in Magisk and **Native-rate PCM over HDMI**
+in Fire TV AV, then reboot. Zygisk is a system-wide Magisk setting. If you
+leave it off, Magisk skips the companion and Fire TV AV still runs.
 
-The companion converts supported media tracks to float PCM for the hi-res output.
+The Fire TV AV app shows whether the companion needs installation, Zygisk or
+a reboot. **Companion enabled** describes the startup configuration. It cannot
+tell you whether a specific player uses a supported output path.
 
-- 16-bit stereo at 44.1 and 48 kHz: float stereo.
-- Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples
-  left and right, so the receiver's sound modes apply (Dolby Surround steers them
-  to the center speaker).
+The companion uses Zygisk API 4 (Magisk 26.0 or later). It loads into apps
+only if native-rate PCM was on at boot and converts tracks only while the
+high-resolution output is enabled. If Fire OS refuses a float track, the
+player falls back to the format and layout it requested.
 
-It loads into apps only if native-rate PCM was on at boot, and converts a track
-only while the hi-res path is on. If Fire OS refuses the float track, the track
-opens as the app asked.
+- The companion converts 16-bit stereo at 44.1 and 48 kHz to float stereo.
+- It converts 16-bit or float mono at 44.1 to 192 kHz to float stereo with
+  identical samples on the left and right. The receiver can then upmix the signal.
 
-Mono movie tracks (ones the player marks as movie content) can go to the center
-channel of a float 5.1 track instead, the other five channels silent, as a
-receiver plays a 1.0 film track. The receiver then has nothing to upmix. This
-applies while audio plays to HDMI; music and other mono tracks, and movie tracks
-while Bluetooth, USB or wired headphones are in use, stay left and right. In
-**Fire TV AV**, set **Mono movie tracks** (under **Native-rate PCM over HDMI**,
-shown while that is on) to **Center**, or run the first command below, then restart
-the player app. **Left and right** in the app, or the second command, puts them
-back (default).
+### Mono movie tracks
+
+To send dialogue to the center speaker, open **Fire TV AV → Mono movie tracks**
+and choose **Center**. Restart the player app. When the player marks a mono
+track as movie audio, the companion sends 5.1 PCM over HDMI with only the
+center channel carrying sound. Music and other mono tracks stay in stereo.
+The companion also keeps stereo for Bluetooth, USB and wired headphones.
+
+Choose **Left and right** to restore the default. You can also run one of
+these commands and restart the player app.
 
 ```sh
 # Mono movie tracks on the center channel
@@ -225,9 +241,14 @@ audio, and apps not listed here were not tested.
 | Spotify | 16-bit, 44.1 kHz, through OpenSL ES | Not covered: Android's mixer resamples it to 48 kHz |
 | Netflix, Prime Video, Apple TV, Disney+, Amazon Music Atmos songs | Dolby bitstream (AC-3, E-AC-3, E-AC-3 JOC) | Not affected: passthrough as before |
 
-Mono from any app needs the companion.
+### Playback tests
 
-On PS7718.5826N with a Denon AVR-X3900H:
+On PS7702.4965N, float stereo reached the audio driver at 44.1 and 96 kHz with
+Zygisk off. With the companion active, HDMI reported 44.1 and 48 kHz for the
+corresponding 16-bit stereo tracks. Switching mono movies to **Center** changed
+HDMI output from stereo to 5.1 at the same rate.
+
+The following tests used PS7718.5826N and a Denon AVR-X3900H.
 
 - With Zygisk off, Magisk skipped only the companion; Fire TV AV loaded, Dolby
   Vision FEL with TrueHD Atmos played in Wholphin, and the hi-res path stayed off.
@@ -257,27 +278,31 @@ On PS7718.5826N with a Denon AVR-X3900H:
   the hi-res path off (stock), so native-rate PCM doesn't change it. Which of the two
   matches the speakers was not tested. Stereo and 5.1 keep their order.
 
-Fire OS's hi-res renderer also takes Android's mixer output (system sounds and apps
-that play through the mixer) while a stream plays on it. When that stream closed
-while the mixer was playing, Fire OS's audio HAL freed the mixer's renderer buffer
-while the mixer still waited on it, and all mixer audio stopped until the audio HAL
-restarted. The module's runtime skips that release while the mixer is writing, and
-the mixer releases the buffer itself on its next write. The runtime does this
-whether or not native-rate PCM is on, because multichannel PCM uses the same
-renderer. Native-rate PCM waits for it: the runtime turns the hi-res path on only
-once this fix is in the audio HAL. Before that, or if the fix can't be installed on
-a firmware, new stereo tracks use Android's mixer as on stock. When the runtime
-ends, it puts `highresaudio.enable` back as it found it, or removes it if it wasn't
-set; if that fails, it tries again before it next attaches to the audio HAL.
-On PS7718.5826N, a test app's 16-bit tone through the mixer kept playing while a float
-stereo stream on the hi-res path opened and closed 20 times, and with native-rate PCM
-off while a 16-bit 5.1 stream did. Without this, it stopped at the first close.
+### Mixer recovery
 
-Limitations:
+When a high-resolution or multichannel stream closed while the Android mixer
+was still playing, Fire OS could free a buffer the mixer still needed. System
+sounds and other mixer audio could then stop until the audio service restarted.
+Fire TV AV keeps the buffer until the mixer can release it on its next write.
+This fix applies even with native-rate PCM off.
 
+On PS7702.4965N and PS7718.5826N, a stereo mixer track kept playing through 20
+starts and stops of a float stereo stream with native-rate PCM on. It also
+kept playing through 20 starts and stops of a 5.1 stream with the option off.
+
+Fire TV AV restores the previous value of `highresaudio.enable` when the audio
+runtime stops and retries a failed restore before reconnecting. If Fire OS
+restarts the audio service, an existing track can stay at 48 kHz after the
+module reconnects. Stop and reopen playback to restore the source rate.
+
+### PCM limitations
+
+- On PS7702.4965N, the 3.0, 4.0, 4.1, 5.0, 6.0 and 6.1 PCM layouts tested at
+  48 kHz came out as stereo. The 5.1 and 7.1 controls kept their channel counts.
+  This test covered decoded PCM only.
 - Fire OS fades in the first 1536 frames (35 ms at 44.1 kHz, 8 ms at 192 kHz)
   each time the output opens.
-- Only apps that write through Android's Java `AudioTrack` are converted. 16-bit
+- The companion converts tracks only for apps using Java `AudioTrack`. 16-bit
   stereo from OpenSL ES or AAudio still goes through the mixer.
 - Native-rate PCM changes take a reboot. Apps read the mono setting when they
   start: restart them after changing it.
@@ -373,18 +398,19 @@ at 192 kHz.
 
 1. Set Fire OS audio to **Best Available** and enable passthrough in your player.
    In Nova, choose **system passthrough**.
-2. Download the `firetv-av-v*.zip` module asset from [Releases](https://github.com/signde/firetv-passthrough/releases).
-   Install it in Magisk and reboot. You can install it over previous versions.
-3. Optional, Cube 3 only: for [native-rate PCM](#native-rate-pcm-over-hdmi) from apps
-   that play 16-bit stereo or mono, also install the `firetv-av-native-pcm-v*.zip`
-   asset from the same page and turn on Zygisk in Magisk's settings.
-4. Wait about a minute after boot before starting playback.
+2. Install `firetv-av-v*.zip` in Magisk. You can install it over a previous
+   version. Your saved choices carry over. If you already use the PCM companion,
+   install the matching companion update too.
+3. Reboot and wait about a minute before starting playback.
+4. On Cube 3, follow the [native-rate PCM instructions](#native-rate-pcm-over-hdmi)
+   if you want to enable that feature.
 
 If you use the separate Dolby, DTS, or video modules, the installer disables them.
 Once playback works, you can remove them. To go back to those modules, disable Fire
 TV AV, re-enable the separate modules, and reboot. To uninstall Fire TV AV, disable
-or remove it in Magisk and reboot. Disable it before a firmware update and check
-the new build against the firmware table before enabling it again.
+or remove it and any PCM companion in Magisk, then reboot. Before a firmware update,
+disable both modules. Check the new build against the firmware table before
+enabling them again.
 
 ### Kodi FEL audio settings
 

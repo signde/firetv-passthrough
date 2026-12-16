@@ -3,6 +3,10 @@
 The MIT license applies to original project source and documentation. It does
 not replace the licenses of Frida or any firmware components.
 
+## Native-rate PCM
+
+[en6ads](https://github.com/en6ads) contributed the [Cube 3 mixer fix, native-rate PCM support and optional Zygisk companion](https://github.com/signde/firetv-passthrough/pull/7), along with the [Fire TV AV app controls](https://github.com/signde/firetv-passthrough/pull/8).
+
 ## Developer Tools audio overlay
 
 The overlay bundles [frida-java-bridge 7.0.13](https://www.npmjs.com/package/frida-java-bridge/v/7.0.13)

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.9 (experimental)
+
+These changes are for Fire TV Cube 3. Both new options default to off. The main module still works without Zygisk.
+
+- **Native-rate PCM over HDMI** lets compatible players send stereo PCM at the rate they supply. For example, a player that sends 44.1 kHz float audio can keep that rate instead of going through Android’s 48 kHz mixer. Enable it in Fire TV AV and reboot.
+- The optional **native-rate PCM companion** adds support for 16-bit stereo and mono from apps that use Java `AudioTrack`. It requires Zygisk and native-rate PCM. Mono movies play through left and right by default. Choose **Center** to use the center channel of a 5.1 signal, then restart the player.
+- Fixes a Cube 3 audio hang when a multichannel or high-resolution stream closes while another app or system sound is playing. This fix applies even with native-rate PCM off.
+- **Developer Tools audio overlay** restores audio information in Amazon’s Advanced Options on System Status Monitor 5.01. It shows the format, channel layout and estimated bitrate when available. Turn it on in Fire TV AV, then enable Advanced Options in Amazon’s Developer Tools Menu. No reboot needed.
+
+Thanks to [en6ads](https://github.com/en6ads) for the [PCM support and mixer fix](https://github.com/signde/firetv-passthrough/pull/7) and the [app controls](https://github.com/signde/firetv-passthrough/pull/8).
+
 ## 0.2.8 (experimental)
 
 - Adds a Picture filters menu for Cube 3. You can adjust deblocking, temporal noise reduction, sharpening and edge smoothing. Fire OS keeps its defaults until you change a filter. Thanks to en6ads for testing these controls.

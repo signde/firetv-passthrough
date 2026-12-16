@@ -1,6 +1,6 @@
 # Maintainer build notes
 
-`build-video.sh` rebuilds the eleven Gazelle FEL kernel helper variants. `build.py` assembles the installable ZIP and verifies that the
+`build-video.sh` rebuilds the eleven Gazelle FEL kernel helper variants. `build.py` assembles both installable ZIPs and verifies that the
 video sources and generated payloads still match. Run both after a video change.
 
 ## FEL prerequisites
@@ -19,7 +19,7 @@ version string. Runtime guards still check the exact reviewed kernel/sites.
 ```sh
 GAZELLE_WORK=/path/to/prepared/work ./build-video.sh
 python3 build.py --fetch-runtime
-python3 tests/package.py dist/firetv-av-v0.2.8.zip
+python3 tests/package.py dist/firetv-av-v0.2.9.zip
 ```
 
 After the first build, `python3 build.py` reuses the hash-verified Frida runtime.
@@ -43,10 +43,17 @@ This regenerates the source/DEX hash manifest checked by `build.py`.
 
 ## Distribution
 
-Run `python3 tools/build_source_bundle.py` to build the Frida source and notices
-archive. Publish the module ZIP, the companion archive, both SHA-256 files and
-the matching project source. The signed Fire TV AV app ships inside the ZIP.
-The ZIP includes the FEL helper source and persistent-payload integrity manifest.
+Keep `version` and `versionCode` in `module.prop` and `native-pcm/module.prop`
+in sync. Use the same version code in `settings-app/AndroidManifest.xml` and omit
+the `-experimental` suffix from the APK version name. Rebuild the [signed app](#fire-tv-av-app)
+before packaging. The main module includes the APK.
+
+Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.9.zip`
+to verify both ZIPs. Run `python3 tools/build_source_bundle.py` to refresh the
+Frida source and notices archive. Publish both module ZIPs, the Frida archive,
+all three SHA-256 files and the matching project source.
+
+The main ZIP includes the FEL helper source and persistent-payload integrity manifest.
 Keep private APK signing material outside this repository.
 
 ## Cube 3 Dolby IEC audio helper
@@ -60,9 +67,20 @@ Run the position tests on the host with `cc -Isrc/iec-position tests/iecpos_test
 Run `tools/build-pcm-float.sh` with `ANDROID_NDK_HOME` set to Android NDK r28c to rebuild
 `bin/libfiretvav_pcmfloat.so`. It is a Zygisk module library (API 4) for ARM32 Android 9. `build.py`
 packages it as `zygisk/armeabi-v7a.so` in a separate module, `dist/firetv-av-native-pcm-v*.zip`, with the
-files in `native-pcm/`; the main module carries no Zygisk library. Run its host tests with
-`tests/pcm-float.sh` (host C++ compiler with AddressSanitizer, and `ANDROID_NDK_HOME` for `jni.h`), and the
-companion's install tests with `python3 tests/native-pcm.py`. `tests/package.py` checks both zips.
+files in `native-pcm/`. The main module carries no Zygisk library.
+
+Run `sh tests/pcm-float.sh` on Linux with AddressSanitizer and UndefinedBehaviorSanitizer.
+Set `ANDROID_NDK_HOME` so the test can find `jni.h`. Run the companion’s install
+tests with `python3 tests/native-pcm.py`. `tests/package.py` checks both ZIPs.
+
+On macOS, `makedev` is in `sys/types.h`. To run the same host test, supply
+the Linux header name in a temporary include directory.
+
+```sh
+mkdir -p .cache/pcm-host/include/sys
+printf '#include <sys/types.h>\n' > .cache/pcm-host/include/sys/sysmacros.h
+CPATH="$PWD/.cache/pcm-host/include" sh tests/pcm-float.sh
+```
 
 ## Fire TV AV app
 
