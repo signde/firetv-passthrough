@@ -76,6 +76,9 @@ struct api_table {
 }  // namespace internal
 
 struct Api {
+    // A socket to the module's companion handler (REGISTER_ZYGISK_COMPANION), which runs as root in a process of its
+    // own; valid in pre*Specialize; -1 if unavailable.
+    int connectCompanion() { return tbl->connectCompanion ? tbl->connectCompanion(tbl->impl) : -1; }
     // A directory fd of this module's folder, valid in pre*Specialize; -1 if unavailable.
     int getModuleDir() { return tbl->getModuleDir ? tbl->getModuleDir(tbl->impl) : -1; }
     void pltHookRegister(dev_t dev, ino_t inode, const char *symbol, void *newFunc, void **oldFunc) {
@@ -108,3 +111,6 @@ void entry_impl(api_table *table, JNIEnv *env) {
         zygisk::internal::api_table *table, JNIEnv *env) {                                     \
         zygisk::internal::entry_impl<clazz>(table, env);                                       \
     }
+
+#define REGISTER_ZYGISK_COMPANION(func)                                                        \
+    extern "C" [[gnu::visibility("default")]] void zygisk_companion_entry(int client) { func(client); }

@@ -214,9 +214,36 @@ format its stream really has, so a 16-bit stream can't be converted without the
 app noticing. AAudio's default format is float, which can use the
 high-resolution output without the companion.
 
+### When two apps want the high-resolution output
+
 Fire OS has one high-resolution output, and a track keeps it while it is paused.
 With one player paused, the next app's stereo therefore goes through the mixer.
 Force-stop the paused player to free the output.
+
+The companion can have the paused app give the output up instead. This is off by
+default, because the paused app then skips up to about a quarter of a second when it
+resumes: the audio it had already buffered is lost. To turn it on or off, run one of
+these commands and reboot.
+
+```sh
+# A paused app gives up the high-resolution output when another app wants it
+adb shell "su -c 'sed -i s/^HIRES_HANDOFF=0/HIRES_HANDOFF=1/ /data/adb/modules/firetv_native_pcm/config.sh'"
+
+# A paused app keeps the output (default)
+adb shell "su -c 'sed -i s/^HIRES_HANDOFF=1/HIRES_HANDOFF=0/ /data/adb/modules/firetv_native_pcm/config.sh'"
+```
+
+With it on, a paused stereo track gives the output up when another app opens or
+resumes a track that needs it, whether either app uses Java `AudioTrack` or OpenSL ES.
+This includes float tracks that the companion doesn't convert. When the paused app
+plays again, it takes the output back if no other app is playing on it. Otherwise it
+plays through the mixer and tries again the next time it resumes.
+
+- A playing track keeps the output. So does a stopped one for 5 seconds, while it
+  plays what it has buffered, and one that was opened but never played.
+- 5.1 and 7.1 PCM tracks, AAudio streams, Fire OS's own media player and tracks for
+  an output device the app chose itself don't give the output up. AAudio streams do
+  ask for it.
 
 ### Mono movie tracks
 
@@ -284,6 +311,21 @@ The following tests used PS7718.5826N and a Denon AVR-X3900H.
   conversion and matched. AAudio float stereo at 44.1 kHz (AAudio's default format)
   matched with or without the companion; AAudio 16-bit stereo went through the mixer
   at 48 kHz, as stated below.
+- Two apps in turn, with `HIRES_HANDOFF=1`: a track at 44.1 kHz paused, another app
+  played 16-bit stereo at 48 kHz, then the first played again. The second app took the
+  output as it opened its track, and matched after the fade-in. The first matched before
+  the pause and again after it, back on the output. Between the two it lost 0.07 to 0.26 seconds, most with
+  blocking writes, and faded in again. This was tested with Java `AudioTrack` (16-bit
+  with blocking and non-blocking writes, float) and OpenSL ES as the paused app. An app
+  that resumed while the other was still playing went through the mixer. Spotify,
+  paused, gave the output up to the test app the same way, and took it back at
+  44.1 kHz when it played again (tested with an earlier build).
+- Also with `HIRES_HANDOFF=1`: a 48 kHz track that resumed while the other app played at
+  44.1 kHz went through the mixer, and took the output back the next time it resumed. A
+  paused 48 kHz track that was on the mixer already was left alone. A track that was
+  flushed and written to while the other app played kept everything it had taken.
+- With `HIRES_HANDOFF=0`, the paused track kept the output and lost nothing, and the other
+  app went through the mixer.
 - Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
   same exact samples left and right. Movie tracks with the setting at 1, 16-bit at
   48 kHz and float at 192 kHz, reached it as an exact center channel of 5.1, the

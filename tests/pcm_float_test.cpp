@@ -4,13 +4,17 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/sysmacros.h>
 #include <sys/system_properties.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -19,6 +23,7 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -130,12 +135,12 @@ void *fakeConstruct(void *self, int streamType, uint32_t sampleRate, uint32_t fo
     return self;
 }
 
-// AudioTrack::write: keeps what it is given, accepting at most `accept` bytes per call (all when 0); a call listed in
+// AudioTrack::write: keeps what it is given, accepting at most `takes` bytes per call (all when 0); a call listed in
 // `fail` returns WOULD_BLOCK instead.
 std::mutex writeLock;
 std::vector<uint8_t> written;
 std::vector<size_t> writeSizes;
-size_t accept = 0;
+size_t takes = 0;
 size_t failAt = SIZE_MAX;
 ssize_t fakeWrite(void *, const void *buffer, size_t size, bool) {
     std::lock_guard<std::mutex> guard(writeLock);
@@ -144,7 +149,7 @@ ssize_t fakeWrite(void *, const void *buffer, size_t size, bool) {
         return -11;
     }
     writeSizes.push_back(size);
-    size_t take = accept && accept < size ? accept : size;
+    size_t take = takes && takes < size ? takes : size;
     const auto *bytes = static_cast<const uint8_t *>(buffer);
     written.insert(written.end(), bytes, bytes + take);
     return static_cast<ssize_t>(take);
@@ -158,7 +163,7 @@ void resetFakes() {
     floatFails = false;
     written.clear();
     writeSizes.clear();
-    accept = 0;
+    takes = 0;
     failAt = SIZE_MAX;
     devices = kDeviceOutHdmi;
     monoCenter = false;
@@ -285,12 +290,12 @@ void testPartialWrites() {
     // A non-blocking write that takes 100 frames of the first chunk.
     written.clear();
     writeSizes.clear();
-    accept = 100 * 2 * sizeof(float);
+    takes = 100 * 2 * sizeof(float);
     CHECK(hookedWrite(&track, pcm.data(), bytes, false) == 100 * 4);
     CHECK(writeSizes.size() == 1);
 
     // WOULD_BLOCK on the second chunk: the first chunk's bytes; on the first: the error.
-    accept = 0;
+    takes = 0;
     writeSizes.clear();
     failAt = 1;
     CHECK(hookedWrite(&track, pcm.data(), bytes, false) == static_cast<ssize_t>(kChunkFrames * 4));
@@ -306,7 +311,7 @@ void testPartialWrites() {
 
     // A huge write converts one chunk at a time, so the buffer stays bounded.
     writeSizes.clear();
-    accept = 8;  // one frame, then stop
+    takes = 8;  // one frame, then stop
     CHECK(hookedWrite(&track, pcm.data(), 0x7ffffff0, false) == 4);
     CHECK(counted::largest <= kChunkFrames * 6 * sizeof(float));
     forget(&track);
@@ -507,13 +512,546 @@ void testOpenSlThreadBuffers() {
     CHECK(counted::held() == before);
 }
 
+// ---- Giving up the hi-res output ----
+// Fire OS's outputs, as far as the library sees them: the mixer, and one hi-res output at a time, which closes when no
+// track uses it.
+constexpr int kMixer = 13;
+int hiResOutput = 0, hiResUsers = 0, nextOutput = 100;
+uint32_t hiResRateOpen = 0;
+bool otherAppPlays = false;  // another app's track has the hi-res output: ours go to the mixer
+int streamOutput = kMixer;   // what AudioSystem::getOutput says, 0 when it can't be asked
+
+// An android::AudioTrack: its state, its output, and its reference counts.
+struct FakeTrack {
+    uint32_t rate = 44100;
+    bool active = false, invalid = false;
+    int output = 0, device = 0, strong = 1, weak = 0, rebuilds = 0, starts = 0;
+};
+FakeTrack *fake(const void *track) { return static_cast<FakeTrack *>(const_cast<void *>(track)); }
+
+void leaveOutput(FakeTrack *track) {
+    if (track->output != 0 && track->output != kMixer && --hiResUsers == 0) hiResOutput = 0;
+    track->output = 0;
+}
+// createTrack_l: asks Fire OS's check, through libaudioclient's PLT.
+void enterOutput(FakeTrack *track) {
+    leaveOutput(track);
+    if (hookedCheck(nullptr, 0, 0) && !otherAppPlays && (hiResOutput == 0 || hiResRateOpen == track->rate)) {
+        if (hiResOutput == 0) hiResOutput = nextOutput++;
+        hiResRateOpen = track->rate;
+        hiResUsers++;
+        track->output = hiResOutput;
+    } else {
+        track->output = kMixer;
+    }
+}
+int fakeGetPosition(void *track, uint32_t *position) {
+    if (fake(track)->invalid) {
+        fake(track)->invalid = false;
+        fake(track)->rebuilds++;
+        enterOutput(fake(track));
+    }
+    *position = 0;
+    return 0;
+}
+int fakeSetOutputDevice(void *track, int device) {
+    if (fake(track)->device != device) {
+        fake(track)->device = device;
+        fake(track)->invalid = true;
+    }
+    return 0;
+}
+int fakeSamplingRate(int output, uint32_t *rate) {
+    *rate = output == kMixer ? 48000 : output == hiResOutput ? hiResRateOpen : 0;
+    return *rate != 0 ? 0 : -22;
+}
+int fakeStart(void *track) {
+    fake(track)->active = true;
+    fake(track)->starts++;
+    return 0;
+}
+void fakeStop(void *track) { fake(track)->active = false; }
+void pauseTrack(FakeTrack &track) { track.active = false; }  // not hooked: the library asks stopped()
+
+void setUpFakeTracks() {
+    origStart = fakeStart;
+    origStop = fakeStop;
+    origFlush = [](void *) {};
+    origCheck = [](void *, int, int) { return true; };
+    origDevicesForStream = fakeDevices;
+    calls.stopped = [](const void *track) { return !fake(track)->active; };
+    calls.getOutput = [](const void *track) { return fake(track)->output; };
+    calls.getOutputDevice = [](void *track) { return fake(track)->device; };
+    calls.setOutputDevice = fakeSetOutputDevice;
+    calls.getPosition = fakeGetPosition;
+    calls.getSamplingRate = fakeSamplingRate;
+    calls.getStreamOutput = [](int stream) { return stream == kStreamMusic ? streamOutput : 0; };
+    calls.createWeak = [](const void *track, const void *) -> void * {
+        fake(track)->weak++;
+        return const_cast<void *>(track);
+    };
+    calls.attemptIncStrong = [](void *track, const void *) {
+        if (fake(track)->strong == 0) return false;
+        fake(track)->strong++;
+        return true;
+    };
+    calls.decWeak = [](void *track, const void *) { fake(track)->weak--; };
+    calls.decStrong = [](const void *track, const void *) { fake(track)->strong--; };
+}
+
+// Opens a track through the Java hook (or libwilhelm's), and puts it on the output Fire OS would.
+void open(FakeTrack &track, uint32_t format = kFormatPcm16, uint32_t mask = kChannelOutStereo, bool sles = false) {
+    if (sles)
+        openSles(&track, track.rate, format, mask);
+    else
+        CHECK(openTrack(&track, track.rate, format, mask) == 0);
+    enterOutput(&track);
+}
+void close(FakeTrack &track) {
+    forgetJavaTrack(&track);
+    leaveOutput(&track);
+    CHECK(track.weak == 0 && track.strong == 1);
+}
+bool held(FakeTrack &track) { return holderOf(&track) != nullptr; }
+
+void testGiveUp() {
+    puts("a paused app gives up the hi-res output, and takes it back when it plays");
+    for (bool sles : {false, true}) {
+        resetFakes();
+        FakeTrack track;
+        open(track, kFormatPcm16, kChannelOutStereo, sles);
+        CHECK(held(track) && track.output == hiResOutput);
+        giveUpHiRes();  // never started: perhaps still being made
+        CHECK(track.rebuilds == 0);
+        hookedStart(&track);
+        giveUpHiRes();  // playing
+        CHECK(track.rebuilds == 0 && givenUp == 0);
+        pauseTrack(track);
+        int before = track.output;
+        giveUpHiRes();
+        CHECK(track.output == kMixer && hiResOutput == 0 && track.device == 0 && givenUp == 1 && !denying);
+        giveUpHiRes();  // once is enough
+        CHECK(track.rebuilds == 1 && track.strong == 1);
+        fakeSetOutputDevice(&track, 7);  // the app chooses a device: kept
+        CHECK(hookedStart(&track) == 0);
+        CHECK(track.active && track.starts == 2 && track.rebuilds == 2 && track.device == 7);
+        CHECK(track.output == hiResOutput && track.output != before && givenUp == 0);
+        hookedStart(&track);  // nothing left to take back
+        CHECK(track.rebuilds == 2);
+        close(track);
+    }
+}
+
+void testGiveUpWhilePlaying() {
+    puts("an app that plays, or that stopped a moment ago, keeps the output");
+    resetFakes();
+    FakeTrack one, two;
+    open(one);
+    open(two, kFormatPcm16, kChannelOutStereo, true);
+    hookedStart(&one);
+    hookedStart(&two);
+    pauseTrack(one);  // two still plays
+    giveUpHiRes();
+    CHECK(one.rebuilds == 0 && two.rebuilds == 0);
+    hookedFlush(&two);  // does nothing while playing
+    CHECK(holderOf(&two)->lastCall == kStarted);
+    hookedStop(&two);  // may still play out its buffer
+    giveUpHiRes();
+    CHECK(one.rebuilds == 0 && two.rebuilds == 0);
+    holderOf(&two)->stoppedAt -= kDrainMs;
+    giveUpHiRes();
+    CHECK(one.output == kMixer && two.output == kMixer && hiResOutput == 0 && givenUp == 2);
+    // A track inside start() isn't touched.
+    hookedStart(&one);
+    pauseTrack(one);
+    holderOf(&one)->lastCall = kStarting;
+    giveUpHiRes();
+    CHECK(one.output == hiResOutput);
+    // A track the app has released isn't either, and is forgotten.
+    holderOf(&one)->lastCall = kStarted;
+    one.strong = 0;
+    giveUpHiRes();
+    CHECK(!held(one) && one.weak == 0 && one.rebuilds == 2);
+    one.strong = 1;
+    close(one);
+    close(two);
+    CHECK(givenUp == 0);
+}
+
+void testTakeBackLater() {
+    puts("a track stays on the mixer while another app plays, and when it doesn't play to HDMI");
+    resetFakes();
+    FakeTrack track;
+    open(track);
+    hookedStart(&track);
+    pauseTrack(track);
+    giveUpHiRes();
+    otherAppPlays = true;
+    hookedStart(&track);
+    CHECK(track.active && track.output == kMixer && track.rebuilds == 2 && givenUp == 1);
+    pauseTrack(track);
+    otherAppPlays = false;
+    devices = 0x80;  // Bluetooth: no rebuild, nothing lost
+    hookedStart(&track);
+    CHECK(track.active && track.output == kMixer && track.rebuilds == 2 && givenUp == 1);
+    pauseTrack(track);
+    devices = kDeviceOutHdmi;
+    hookedStart(&track);
+    CHECK(track.active && track.output == hiResOutput && track.rebuilds == 3 && givenUp == 0);
+    close(track);
+}
+
+void testWritesAfterGivingUp() {
+    puts("writes to a track that gave up the output aren't lost when it goes back");
+    resetFakes();
+    FakeTrack track;
+    open(track);
+    int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    hookedStart(&track);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    pauseTrack(track);
+    giveUpHiRes();
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock && writeSizes.size() == 1);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), true) == sizeof(pcm) && writeSizes.size() == 2);
+    FakeTrack other;  // not given up: writes as ever
+    CHECK(hookedWrite(&other, pcm, sizeof(pcm), false) == sizeof(pcm));
+    // After a flush the app writes first, then plays.
+    hookedFlush(&track);
+    CHECK(holderOf(&track)->lastCall == kStopped && track.output == kMixer);
+    holderOf(&track)->stoppedAt -= kDrainMs;
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    CHECK(track.output == hiResOutput && givenUp == 0 && track.rebuilds == 2);
+    giveUpHiRes();  // not between that write and start()
+    hookedStart(&track);
+    CHECK(track.rebuilds == 2 && track.active);
+    close(track);
+}
+
+void testBusyOutputAfterFlush() {
+    puts("a flushed track keeps the audio it takes before start() while another app plays");
+    resetFakes();
+    FakeTrack track;
+    open(track);
+    hookedStart(&track);
+    pauseTrack(track);
+    giveUpHiRes();
+    hookedFlush(&track);
+    otherAppPlays = true;
+    int16_t pcm[8] = {};
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    const int afterFirstWrite = track.rebuilds;
+    for (int i = 0; i < 3; i++) CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    hookedStart(&track);
+    CHECK(track.active && track.output == kMixer);
+    CHECK(track.rebuilds == afterFirstWrite);  // another rebuild would lose what the app has written
+    otherAppPlays = false;
+    close(track);
+}
+
+void testRetryAtMixerRate() {
+    puts("a 48 kHz track tries again once the hi-res output is free");
+    for (bool sles : {false, true}) {
+        resetFakes();
+        FakeTrack track;
+        track.rate = 48000;
+        open(track, kFormatPcm16, kChannelOutStereo, sles);
+        hookedStart(&track);
+        pauseTrack(track);
+        giveUpHiRes();
+        CHECK(track.output == kMixer);
+        otherAppPlays = true;
+        hookedStart(&track);
+        CHECK(track.active && track.output == kMixer);
+        pauseTrack(track);
+        otherAppPlays = false;
+        hookedStart(&track);
+        CHECK(track.active && track.output == hiResOutput && hiResOutput != 0);
+        close(track);
+    }
+}
+
+void testRetryAfterWrites() {
+    puts("a track that kept its writes on the mixer tries again after a flush, and the next time it's played");
+    resetFakes();
+    FakeTrack track;
+    open(track);
+    hookedStart(&track);
+    pauseTrack(track);
+    giveUpHiRes();
+    hookedFlush(&track);
+    otherAppPlays = true;
+    int16_t pcm[8] = {};
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && track.rebuilds == 2);
+    hookedStop(&track);  // already stopped: the buffer stays
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), true) == sizeof(pcm) && track.rebuilds == 2);
+    hookedFlush(&track);  // nothing left to lose
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && track.rebuilds == 3);
+    otherAppPlays = false;  // free by now, but the writes stay
+    hookedStart(&track);
+    CHECK(track.active && track.output == kMixer && track.rebuilds == 3 && givenUp == 1);
+    pauseTrack(track);
+    hookedStart(&track);
+    CHECK(track.output == hiResOutput && track.rebuilds == 4 && givenUp == 0);
+    // The writes went to the hi-res output, but the app doesn't play for a while and another app asks: the next start
+    // takes the output back.
+    pauseTrack(track);
+    giveUpHiRes();
+    hookedFlush(&track);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && track.output == hiResOutput);
+    holderOf(&track)->stoppedAt -= kDrainMs;
+    giveUpHiRes();
+    CHECK(track.output == kMixer && givenUp == 1);
+    hookedStart(&track);
+    CHECK(track.output == hiResOutput && givenUp == 0);
+    close(track);
+}
+
+void testUncertainOutput() {
+    puts("a track isn't moved when its output can't be told from a mixer");
+    resetFakes();
+    FakeTrack track, chosen;
+    open(track);
+    chosen.device = 7;  // a device the app chose: perhaps on that device's mixer
+    open(chosen);
+    hookedStart(&track);
+    hookedStart(&chosen);
+    pauseTrack(track);
+    pauseTrack(chosen);
+    streamOutput = 0;
+    giveUpHiRes();
+    CHECK(track.rebuilds == 0 && chosen.rebuilds == 0);
+    streamOutput = kMixer;
+    giveUpHiRes();
+    CHECK(track.output == kMixer && chosen.rebuilds == 0 && chosen.output == hiResOutput);
+    close(track);
+    close(chosen);
+}
+
+void testMixerOnlyAt48k() {
+    puts("a paused track that is on the 48 kHz mixer already is left alone");
+    for (bool sles : {false, true}) {
+        resetFakes();
+        FakeTrack track;
+        track.rate = 48000;
+        otherAppPlays = true;
+        open(track, kFormatPcm16, kChannelOutStereo, sles);
+        hookedStart(&track);
+        CHECK(track.output == kMixer);
+        pauseTrack(track);
+        giveUpHiRes();
+        CHECK(track.rebuilds == 0);
+        otherAppPlays = false;
+        close(track);
+    }
+}
+
+void testWhichTracksAreHeld() {
+    puts("only stereo hi-res tracks from Java and OpenSL ES can give the output up");
+    CHECK(hiResLayout(44100, kFormatPcmFloat, 0x3) && hiResLayout(48000, 0x6, 0x3) && hiResLayout(96000, 0x1, 0x3));
+    CHECK(hiResLayout(48000, 0x1, 0x3f) && hiResLayout(48000, 0x1, 0x63f));
+    CHECK(!hiResLayout(48000, 0x1, 0x3) && !hiResLayout(48000, kFormatPcmFloat, 0x1));
+    CHECK(!hiResLayout(48000, 0x0a000001, 0x3f) && !hiResLayout(192000, 0x0d000000, 0x63f));  // Dolby, IEC 61937
+    auto opens = [](uint32_t format, uint32_t mask, bool sles, bool expected) {
+        resetFakes();
+        FakeTrack track;
+        uint32_t asked = shared->requests;
+        open(track, format, mask, sles);
+        CHECK(held(track) == expected);
+        bool asks = shared->requests != asked;
+        close(track);
+        return asks;
+    };
+    CHECK(opens(kFormatPcmFloat, kChannelOutStereo, false, true));   // the app's own float track
+    CHECK(opens(kFormatPcmFloat, kChannelOutStereo, true, true));
+    CHECK(opens(kFormatPcm16, kChannelOutMono, false, true));        // opened as float stereo
+    CHECK(opens(kFormatPcm16, kChannelOut5Point1, false, false));    // asks, but can't be moved to the mixer
+    CHECK(!opens(0x0a000001, kChannelOut5Point1, false, false));     // E-AC-3: another output
+    // Another library's track (AAudio): asks, but its start() isn't hooked.
+    resetFakes();
+    FakeTrack track;
+    void *noBuffer = nullptr;
+    uint32_t asked = shared->requests;
+    hookedClientSet(&track, kStreamMusic, 44100, kFormatPcmFloat, kChannelOutStereo, 0, 0,
+                    reinterpret_cast<void *>(otherApp), nullptr, 0, &noBuffer, false, 0, kTransferCallback, nullptr, 0,
+                    0, nullptr, false, 1.0f, 0);
+    CHECK(!held(track) && shared->requests == asked + 1);
+    // With the hi-res path off, nothing asks.
+    property = "0";
+    hookedClientSet(&track, kStreamMusic, 44100, kFormatPcmFloat, kChannelOutStereo, 0, 0,
+                    reinterpret_cast<void *>(otherApp), nullptr, 0, &noBuffer, false, 0, kTransferCallback, nullptr, 0,
+                    0, nullptr, false, 1.0f, 0);
+    CHECK(shared->requests == asked + 1);
+}
+
+void testCompanion() {
+    puts("the companion process gives every app the same page");
+    Shared *pages[2] = {};
+    for (auto &page : pages) {
+        int ends[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
+        shareWithApp(ends[0]);
+        ::close(ends[0]);
+        page = receiveShared(ends[1]);
+        ::close(ends[1]);
+        CHECK(page != nullptr);
+    }
+    if (pages[0] == nullptr || pages[1] == nullptr) return;
+    CHECK(pages[0] != pages[1]);
+    pages[0]->requests = 5;
+    CHECK(pages[1]->requests == 5);
+    munmap(pages[0], kSharedSize);
+    munmap(pages[1], kSharedSize);
+    int ends[2];  // a companion that sends nothing
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
+    ::close(ends[0]);
+    CHECK(receiveShared(ends[1]) == nullptr);
+    ::close(ends[1]);
+}
+
+// The module as Zygisk runs it in an app, with the given config.sh and Fire OS's libraries mapped: counts its requests
+// for the companion process and collects the functions it hooks.
+int companionAsked = 0;
+std::vector<std::string> hooked;
+char moduleDir[] = "/tmp/pcm-float-XXXXXX";
+void runModule(const char *config) {
+    companionAsked = 0;
+    hooked.clear();
+    handoff = monoCenter = false;
+    FILE *file = fopen((std::string(moduleDir) + "/config.sh").c_str(), "w");
+    CHECK(file != nullptr && fputs(config, file) >= 0 && fclose(file) == 0);
+    JNINativeInterface functions = {};
+    functions.FindClass = [](JNIEnv *, const char *) -> jclass { return nullptr; };
+    functions.ExceptionCheck = [](JNIEnv *) -> jboolean { return JNI_FALSE; };
+    JNIEnv env = {};
+    env.functions = &functions;
+    zygisk::internal::api_table table = {};
+    table.getModuleDir = [](void *) { return ::open(moduleDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC); };
+    table.connectCompanion = [](void *) {
+        companionAsked++;
+        int ends[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) return -1;
+        shareWithApp(ends[0]);
+        ::close(ends[0]);
+        return ends[1];
+    };
+    table.hookJniNativeMethods = [](JNIEnv *, const char *, JNINativeMethod *methods, int count) {
+        for (int i = 0; i < count; i++) hooked.push_back(methods[i].name);
+    };
+    table.pltHookRegister = [](dev_t, ino_t, const char *symbol, void *, void **) { hooked.push_back(symbol); };
+    table.pltHookCommit = [] { return true; };
+    zygisk::Api api;
+    api.tbl = &table;
+    jint number = 0;
+    jintArray numbers = nullptr;
+    jobjectArray objects = nullptr;
+    jstring string = nullptr;
+    zygisk::AppSpecializeArgs args = {number, number, numbers, number, objects, number, string, string, string, string};
+    nativeTrackField = reinterpret_cast<jfieldID>(&env);
+    PcmFloatModule module;
+    module.onLoad(&api, &env);
+    module.preAppSpecialize(&args);
+    module.postAppSpecialize(&args);
+    nativeTrackField = nullptr;
+}
+
+void testSettings() {
+    puts("config.sh: both settings are off unless it says 1, and without the handoff nothing of it is hooked or asked");
+    CHECK(!handoff && !monoCenter);  // as the library starts, so also without a config.sh
+    CHECK(mkdtemp(moduleDir) != nullptr);
+    std::vector<std::string> files;
+    for (const char *name : {"active", "libandroid_runtime.so", "libwilhelm.so", "libaudioclient.so"}) {
+        files.push_back(std::string(moduleDir) + "/" + name);
+        int fd = ::open(files.back().c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        CHECK(fd >= 0 && ftruncate(fd, 4096) == 0 &&
+              mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED);  // stays mapped
+        ::close(fd);
+    }
+    const std::vector<std::string> conversion = {"native_release", "native_finalize", kSetSymbol, kWriteSymbol,
+                                                 kDevicesSymbol, kSetSymbol, kConstructSymbol};
+    for (const char *config : {"", "HIRES_HANDOFF=0\n", "#HIRES_HANDOFF=1\nHIRES_HANDOFF=10\nHIRES_HANDOFF= 1\n"}) {
+        runModule(config);
+        CHECK(!handoff && !monoCenter && companionAsked == 0 && shared == nullptr && hooked == conversion);
+    }
+    runModule("MONO_MOVIE_CENTER=1\nHIRES_HANDOFF=0\n");
+    CHECK(monoCenter && !handoff && companionAsked == 0);
+    runModule("MONO_MOVIE_CENTER=0\nHIRES_HANDOFF=1\n");
+    CHECK(handoff && !monoCenter && companionAsked == 1 && shared != nullptr);
+    auto times = [](const char *symbol) { return std::count(hooked.begin(), hooked.end(), symbol); };
+    for (const char *symbol : {kStartSymbol, kStopSymbol, kFlushSymbol}) CHECK(times(symbol) == 2);
+    CHECK(times(kCheckSymbol) == 1 && hooked.size() == conversion.size() + 7);
+    CHECK(!canGiveUp);  // Android's own functions aren't here
+    if (shared != nullptr) munmap(shared, kSharedSize);
+    shared = nullptr;
+    // The config.sh the module ships.
+    int shipped = ::open("native-pcm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    handoff = monoCenter = false;
+    CHECK(shipped >= 0);
+    readConfig(shipped);
+    ::close(shipped);
+    CHECK(!handoff && !monoCenter);
+    files.push_back(std::string(moduleDir) + "/config.sh");
+    for (const auto &file : files) unlink(file.c_str());
+    CHECK(rmdir(moduleDir) == 0);
+}
+
+// Another app, in its own process: holds a paused hi-res track, reports its output when told to, and exits.
+void testOtherProcess() {
+    puts("an app's request reaches a paused app in another process, and never waits long");
+    int64_t start = nowMs();
+    askForHiRes();  // nobody watches
+    CHECK(nowMs() - start < 50);
+
+    int up[2], down[2];
+    CHECK(pipe(up) == 0 && pipe(down) == 0);
+    pid_t child = fork();
+    if (child == 0) {
+        FakeTrack track;
+        open(track);
+        hookedStart(&track);
+        pauseTrack(track);
+        usleep(100000);  // its watcher waits
+        char byte = 'r';
+        if (::write(up[1], &byte, 1) != 1 || ::read(down[0], &byte, 1) != 1) _exit(2);
+        byte = track.output == kMixer ? 'm' : 'h';
+        _exit(::write(up[1], &byte, 1) == 1 ? 0 : 2);
+    }
+    char byte = 0;
+    CHECK(::read(up[0], &byte, 1) == 1 && byte == 'r');
+    uint32_t answers = shared->answers;
+    start = nowMs();
+    askForHiRes();
+    CHECK(nowMs() - start < kAnswerMs && shared->answers == answers + 1);
+    // A stopped app isn't waiting any more, so it isn't waited for.
+    int status = -1;
+    kill(child, SIGSTOP);
+    CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+    start = nowMs();
+    askForHiRes();
+    CHECK(nowMs() - start < 50);
+    kill(child, SIGCONT);
+    CHECK(::write(down[1], &byte, 1) == 1 && ::read(up[0], &byte, 1) == 1 && byte == 'm');
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    for (int fd : {up[0], up[1], down[0], down[1]}) ::close(fd);
+
+    // An app that is told but doesn't answer is waited for until the limit, not longer.
+    std::thread silent([] { futexWait(&shared->requests, shared->requests, -1); });
+    usleep(100000);  // it waits
+    start = nowMs();
+    askForHiRes();
+    int64_t waited = nowMs() - start;
+    CHECK(waited >= kAnswerMs - 5 && waited < kAnswerMs + 200);
+    silent.join();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed
     origSet = fakeSet;
     origWrite = fakeWrite;
     origClientSet = fakeSet;
     origConstruct = fakeConstruct;
+    testSettings();
     if (pthread_key_create(&scratchKey, freeScratch) != 0 || pthread_key_create(&slesKey, nullptr) != 0) return 2;
+    // Without the shared page, all of this runs as it does when the companion process can't be reached.
     testConversion();
     testFallback();
     testThreadBuffers();
@@ -521,6 +1059,24 @@ int main() {
     testOpenSl();
     testOpenSlLeftAlone();
     testOpenSlThreadBuffers();
+    CHECK(holderOf(nullptr) == &holders[0] && !watching);
+    testCompanion();
+    void *page = mmap(nullptr, kSharedSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 2;
+    shared = static_cast<Shared *>(page);
+    setUpFakeTracks();
+    canGiveUp = true;
+    testOtherProcess();  // first: it forks, so before this process has a watcher thread
+    testGiveUp();
+    testGiveUpWhilePlaying();
+    testTakeBackLater();
+    testWritesAfterGivingUp();
+    testBusyOutputAfterFlush();
+    testRetryAfterWrites();
+    testRetryAtMixerRate();
+    testMixerOnlyAt48k();
+    testUncertainOutput();
+    testWhichTracksAreHeld();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;
