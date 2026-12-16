@@ -6,6 +6,9 @@ root=Path(__file__).resolve().parents[1]
 for scenario,expected,attempts in [('replace','ACTIVE',2),('same','ATTACH_FAILED',1),('repeated','BLOCKED',3)]:
  with tempfile.TemporaryDirectory() as d:
   base=Path(d);mod=base/'module';mod.mkdir();(mod/'bin').mkdir();proc=base/'proc';proc.mkdir()
+  (mod/'scripts').mkdir()
+  (mod/'scripts/native-rate-pcm.sh').write_bytes((root/'scripts/native-rate-pcm.sh').read_bytes())
+  (mod/'config.sh').write_bytes((root/'config.sh').read_bytes())
   (base/'pid').write_text('100\n');(proc/'100').mkdir();(proc/'100/stat').write_text(' '.join(['0']*21+['1000']))
   (mod/'verify-firmware.sh').write_text('verify_firmware() { AUDIO_SERVICE=test; AUDIO_AGENT=runtime.js; FIRMWARE_PROFILE=test; return 0; }\n')
   (mod/'module.prop').write_text('version=test\n');(mod/'runtime.js').write_text('test')
@@ -38,6 +41,7 @@ timeout() { shift; "$@"; }
 . "$MODDIR/worker.sh"
 '''
   result=subprocess.run(['sh','-c',bootstrap],env={**os.environ,'MODDIR':str(mod),'TEST_ROOT':str(base),'SCENARIO':scenario},capture_output=True,text=True,timeout=10)
+  assert (mod/'status.txt').exists(), (scenario, result.stderr)
   status=(mod/'status.txt').read_text()
   assert status.startswith(expected),(scenario,status,result.stderr,(mod/'dts.log').read_text())
   assert int((base/'count').read_text())==attempts

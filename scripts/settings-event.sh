@@ -8,7 +8,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|overlay[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -27,6 +27,15 @@ case "$command" in
         for key in $pq_options; do
             pq_change "$key" 0 || result=failed
         done ;;
+    overlay?)
+        next=${command#overlay}
+        if sed -i "s/^ENABLE_AUDIO_OVERLAY=.*/ENABLE_AUDIO_OVERLAY=$next/" "$MODDIR/config.sh"; then
+            if [ "$next" = 1 ]; then
+                /data/adb/magisk/busybox sh "$MODDIR/scripts/audio-overlay.sh" </dev/null >/dev/null 2>&1 &
+            fi
+        else
+            result=failed
+        fi ;;
     ac4?) sed -i "s/^HIDE_AC4_DECODER=.*/HIDE_AC4_DECODER=${command#ac4}/" "$MODDIR/config.sh" || result=failed ;;
     pcm?) sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed ;;
     mono?)
@@ -71,17 +80,18 @@ if [ "$(getprop ro.product.device)" = gazelle ]; then
     fi
 fi
 # The Zygisk companion, which keeps the mono setting: none, pending (installed, reboot to finish), nozygisk (Magisk
-# skips it), off (not loaded into apps this boot) or on.
+# skips it), off or enabled. The boot marker cannot confirm which players are converting audio.
 native=unavailable
 mono=0
 if [ "$pcm" != unavailable ]; then
     native=none
-    if [ -f "$companion/module.prop" ] && [ ! -e "$companion/disable" ] && [ ! -e "$companion/remove" ]; then
+    if [ -f "$companion/module.prop" ] && [ -s "$companion/zygisk/armeabi-v7a.so" ] &&
+       [ -f "$companion/config.sh" ] && [ ! -e "$companion/disable" ] && [ ! -e "$companion/remove" ]; then
         mono=$(sed -n 's/^MONO_MOVIE_CENTER=\([01]\)$/\1/p' "$companion/config.sh" 2>/dev/null)
         if [ "$(/data/adb/magisk/magisk --sqlite "SELECT value FROM settings WHERE key='zygisk'")" != value=1 ]; then
             native=nozygisk
         elif [ -f "$companion/active" ]; then
-            native=on
+            native=enabled
         else
             native=off
         fi
@@ -94,4 +104,11 @@ for key in $pq_options; do
     state="$state,$(pq_saved "$key"),$(pq_status "$key")"
 done
 state="$state,${ENABLE_NATIVE_RATE_PCM:-0},$pcm,${mono:-0},$native"
+overlay=off
+if [ "$ENABLE_AUDIO_OVERLAY" = 1 ]; then
+    overlay=$(cat /dev/firetv-av-ssm.state 2>/dev/null)
+    [ "$command" != overlay1 ] || overlay=starting
+    case "$overlay" in waiting|starting|active|failed) ;; *) overlay=unavailable ;; esac
+fi
+state="$state,$ENABLE_AUDIO_OVERLAY,$overlay"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

@@ -1,0 +1,15 @@
+{
+  "name": "firetv-av-overlay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild monitor.js --bundle --platform=browser --target=es2020 --outfile=../../bin/ssm-audio.js"
+  },
+  "dependencies": {
+    "frida-java-bridge": "7.0.13",
+    "buffer": "6.0.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}

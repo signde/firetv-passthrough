@@ -16,11 +16,12 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, FILTERS = 9, RESET = 10;
-    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono"};
+    private static final int PCM = 7, MONO = 8, OVERLAY = 9, FILTERS = 10, RESET = 11;
+    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "overlay"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Native-rate PCM over HDMI", "Mono movie tracks", "Picture filters", "Restore picture defaults"};
+        "Native-rate PCM over HDMI", "Mono movie tracks", "Developer Tools audio overlay",
+        "Picture filters", "Restore picture defaults"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -138,23 +139,30 @@ public final class SettingsActivity extends Activity {
         details[2].setText(!s[5].equals(s[6]) ? "Fire OS setting differs from your selection" :
             selected[2] ? "Automatic prompt suppressed at startup" : "Fire OS can show the prompt at startup");
         // Native-rate PCM is in this module; 16-bit and mono apps also need the Zygisk companion, which keeps the
-        // mono setting. Its status: none, pending, nozygisk, off (not loaded this boot) or on.
-        String pcm = s[2+PCM*2], companion = s[2+MONO*2], floatOnly = "For apps that play float. ";
-        available[MONO] = companion.equals("nozygisk") || companion.equals("off") || companion.equals("on");
+        // mono setting. The boot marker indicates configuration, not per-player conversion.
+        String pcm = s[2+PCM*2], companion = s[2+MONO*2], floatOnly = "For float PCM. ";
+        available[MONO] = companion.equals("nozygisk") || companion.equals("off") || companion.equals("enabled");
         details[PCM].setText(!available[PCM] ? "Cube 3 only" :
             pcm.equals("starting") ? "Turns on once the audio runtime is ready, about a minute after boot" :
-            pcm.equals("noguard") ? "Off: the hi-res renderer fix can't be installed on this firmware" :
+            pcm.equals("noguard") ? "The hi-res renderer fix is unavailable on this firmware." :
             !pcm.equals(s[1+PCM*2]) ? "Reboot to apply" :
             !selected[PCM] ? "Stereo and mono play through Android's mixer at 48 kHz" :
-            companion.equals("on") ? "PCM plays to HDMI at its own rate, bit for bit for most apps" :
+            companion.equals("enabled") ? "Companion enabled for 16-bit stereo and mono in supported apps." :
             companion.equals("none") ? floatOnly + "16-bit and mono need the companion module" :
             companion.equals("pending") ? floatOnly + "Reboot to finish installing the companion" :
-            companion.equals("nozygisk") ? floatOnly + "The companion needs Zygisk: turn it on, then reboot" :
-            floatOnly + "The companion loads after a reboot");
+            companion.equals("nozygisk") ? floatOnly + "Enable Zygisk and reboot to use the companion." :
+            floatOnly + "Reboot to enable the companion");
         values[MONO].setText(selected[MONO] ? "Center" : "Left and right");
         details[MONO].setText(!available[MONO] ? "Needs the Zygisk companion module" :
-            !pcm.equals("1") || !companion.equals("on") ? "Applies once native-rate PCM and the companion are running" :
+            !pcm.equals("1") || !companion.equals("enabled") ? "Takes effect when native-rate PCM and the companion are enabled" :
             (selected[MONO] ? "Center channel" : "Left and right") + " over HDMI. Restart the player app after changing.");
+        String overlay = s[2+OVERLAY*2];
+        details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
+            overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :
+            !available[OVERLAY] ? "Monitor unavailable. Requires Amazon System Status Monitor 5.01." :
+            overlay.equals("active") ? "Connected to Amazon’s monitor. Use Advanced Options to see audio details." :
+            overlay.equals("waiting") ? "Open the Developer Tools Menu and turn on Advanced Options." :
+            "Show audio format, channels and estimated bitrate in Advanced Options.");
         int overrides = 0;
         for (int i = 3; i < PCM; i++) {
             if (selected[i]) overrides++;
@@ -195,7 +203,8 @@ public final class SettingsActivity extends Activity {
                 if (elapsed > 1500) retry();
             } else {
                 showLatestState();
-                if (ready && lastState.startsWith("ok,") && SystemClock.elapsedRealtime() - started > 30000)
+                long interval = lastState.endsWith(",starting") ? 4000 : 30000;
+                if (ready && lastState.startsWith("ok,") && SystemClock.elapsedRealtime() - started > interval)
                     send("status");
             }
             handler.postDelayed(this,1000);

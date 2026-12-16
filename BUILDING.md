@@ -71,3 +71,11 @@ set `ANDROID_HOME` to a local Android SDK with platform 34 and Build Tools 34.0.
 Use JDK 17. Set `FTAV_KEYSTORE`, `FTAV_KEY_ALIAS`, and `FTAV_PASSWORD_FILE` for
 your signing key, then run `tools/build-settings.sh`. The script verifies the APK
 and updates its source and payload hashes. Use the same signing key for upgrades.
+
+## Developer Tools audio overlay
+
+Run `tools/build-overlay.sh` with Node.js and npm to install the locked
+dependencies and rebuild `bin/ssm-audio.js` and its checksum manifest.
+Run `node tests/audio-overlay.mjs` to test track selection and rate estimates.
+The module build checks the committed bundle against the manifest and needs
+no npm install unless you change the overlay.

@@ -56,6 +56,26 @@ You can also set `HIDE_REMOTE_PROMPT=1` in
 `/data/adb/modules/firetv_passthrough/config.sh` over ADB and reboot.
 Set it back to `0` and reboot to restore the automatic prompt.
 
+## Developer Tools audio overlay
+
+On a Cube 3 with Amazon System Status Monitor 5.01, turn on **Developer Tools
+audio overlay** in Fire TV AV. Then open Amazon's Developer Tools Menu and turn
+on [Advanced Options](https://developer.amazon.com/docs/fire-tv/developer-tools#advanced_options).
+The Fire TV AV option defaults to off. You can change it without rebooting.
+When you turn off Advanced Options, Fire TV AV detaches within a few seconds.
+A small watcher checks the switch every three seconds so the audio readout
+returns when you turn Advanced Options back on. Turn off the Fire TV AV
+option to stop the watcher too.
+
+For direct passthrough, `DD out (5.1)` means Android reports a 5.1 Dolby Digital
+output track. The channel layout can differ from the source or the receiver's
+speaker configuration. A tilde marks a bitrate estimate from compressed bytes
+sent over the last few seconds. Allow a few updates after starting or seeking.
+
+When an app decodes to PCM, the panel uses the active player's decoder details
+when available. A player that packs its own IEC 61937 stream can hide the codec
+and channel layout. The panel shows `N/A` when it cannot determine a bitrate.
+
 ## Picture filters
 
 On Cube 3, open **Fire TV AV → Picture filters**. These choices affect
@@ -156,10 +176,12 @@ The companion is a separate Magisk module for apps that play through Java's
 Magisk and reboot. It needs **Zygisk**, turned on in the Magisk app's settings, and
 native-rate PCM on. Because it is a module of its own, Magisk
 skipping it while Zygisk is off leaves Fire TV AV running. Under **Native-rate PCM
-over HDMI**, Fire TV AV says whether the companion is installed, needs Zygisk or a
-reboot, or is loaded. Its library opens the
-tracks above, when they are media, as float in a layout the hi-res output takes,
-and converts each write, which is exact:
+over HDMI**, Fire TV AV shows whether you need to install the companion, enable
+Zygisk or reboot. **Companion enabled** means Zygisk is enabled and the companion
+was configured at startup. A player can still resample audio or use a different
+output path.
+
+The companion converts supported media tracks to float PCM for the hi-res output.
 
 - 16-bit stereo at 44.1 and 48 kHz: float stereo.
 - Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples

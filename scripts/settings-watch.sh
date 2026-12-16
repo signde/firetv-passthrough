@@ -12,6 +12,9 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
     pq_boot
 )
 [ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
+if grep -qx 'ENABLE_AUDIO_OVERLAY=1' "$MODDIR/config.sh"; then
+    /data/adb/magisk/busybox sh "$MODDIR/scripts/audio-overlay.sh" </dev/null >/dev/null 2>&1 &
+fi
 # Reattach if Android replaces the app data directory (for example, Clear data).
 while :; do
     while [ ! -d "$dir" ]; do sleep 2; done

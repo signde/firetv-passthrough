@@ -18,6 +18,8 @@ HIDE_REMOTE_PROMPT=0
 # 16-bit stereo at 44.1 or 48 kHz and mono need the Zygisk companion module (README). Change in Fire TV AV or here,
 # then reboot.
 ENABLE_NATIVE_RATE_PCM=0
+# Show active audio in Amazon Developer Tools > Advanced Options (Cube 3 only).
+ENABLE_AUDIO_OVERLAY=0
 # Cube 3 picture filters. 0 leaves the Fire OS setting alone at startup.
 DISABLE_DEBLOCKING=0
 ENABLE_TEMPORAL_NR=0

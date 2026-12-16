@@ -289,7 +289,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.assertEqual(prop, '0')
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
-               zygisk=1, mono=0, companion_files=(), pending=False):
+               zygisk=1, mono=0, companion_files=(), pending=False, library=True, overlay=None):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files. runtime: files in the runtime's state folder (ready, hires-guard)."""
         base = self.base/'bridge'
@@ -300,19 +300,26 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             folder.mkdir(parents=True)
         script = (ROOT/'scripts/settings-event.sh').read_text()
         for device_path, stub in (('/system/bin/content', stubs/'content'), ('/data/adb/magisk/magisk', stubs/'magisk'),
-                                  ('/dev/firetv_dtshd', state)):
+                                  ('/dev/firetv_dtshd', state), ('/dev/firetv-av-ssm.state', base/'overlay'),
+                                  ('/data/adb/magisk/busybox', stubs/'busybox')):
             assert device_path in script, device_path
             script = script.replace(device_path, str(stub))
         (ftav/'scripts/settings-event.sh').write_text(script)
         config = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', f'ENABLE_NATIVE_RATE_PCM={setting}')
+        if overlay is not None:
+            config = config.replace('ENABLE_AUDIO_OVERLAY=0', 'ENABLE_AUDIO_OVERLAY=1')
+            (base/'overlay').write_text(overlay)
         (ftav/'config.sh').write_text(config)
         (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
         (ftav/'video/verify-device.sh').write_text('verify_video_device() { return 1; }\n')
-        (ftav/'scripts/picture.sh').write_text('pq_init() { :; }\npq_options=\n')
+        shutil.copyfile(ROOT/'scripts/picture.sh', ftav/'scripts/picture.sh')
         for name in runtime:
             (state/name).touch()
         if companion:
             native.mkdir()
+            if library:
+                (native/'zygisk').mkdir()
+                (native/'zygisk/armeabi-v7a.so').write_bytes(b'test-library')
             (native/'module.prop').write_text('id=firetv_native_pcm\n')
             (native/'config.sh').write_text((ROOT/'native-pcm/config.sh').read_text().replace(
                 'MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}'))
@@ -329,6 +336,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 ('content', 'case "$*" in *"--method request"*) '
                             'echo "Result: Bundle[{value=12345678-1234-1234-1234-123456789abc:$COMMAND}]" ;; '
                             '*"--method result"*) echo "$9" > "$BASE/result" ;; esac'),
+                ('busybox', 'exit 0'),
                 ('magisk', f'echo value={zygisk}')):
             (stubs/name).write_text('#!/bin/sh\n' + body + '\n')
             (stubs/name).chmod(0o755)
@@ -337,8 +345,27 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        return (fields[0], tuple(fields[-4:]), (ftav/'config.sh').read_text(),
+        # The app reads ten pairs: MVC, AC-4, remote, four filters, PCM, mono, overlay.
+        self.assertEqual(len(fields), 21)
+        self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
+        self.assertEqual(fields[19:21], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
+            command, ['1', overlay] if overlay is not None else ['0', 'off']))
+        return (fields[0], tuple(fields[15:19]), (ftav/'config.sh').read_text(),
                 (native/'config.sh').read_text() if companion else None)
+
+    def test_settings_bridge_overlay_and_pcm(self):
+        both = dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1)
+        for command, overlay in (('overlay1', None), ('overlay0', 'active'), ('status', 'waiting'),
+                                 ('status', 'active'), ('status', 'failed')):
+            result, fields, config, native = self.bridge(command, overlay=overlay, **both)
+            self.assertEqual((result, fields), ('ok', ('1', '1', '1', 'enabled')))
+            self.assertIn('ENABLE_NATIVE_RATE_PCM=1', config)
+            self.assertIn('MONO_MOVIE_CENTER=1', native)
+            self.assertIn('ENABLE_AUDIO_OVERLAY=' + ('0' if command == 'overlay0' else '1'), config)
+        for command in ('pcm0', 'mono0'):
+            result, _, config, _ = self.bridge(command, overlay='active', **both)
+            self.assertEqual(result, 'ok')
+            self.assertIn('ENABLE_AUDIO_OVERLAY=1', config)
 
     def test_settings_bridge_native_rate_pcm(self):
         # (saved native-rate, its status, saved mono, companion status)
@@ -353,7 +380,9 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             (dict(setting=1, prop='1', pending=True), ('1', '1', '0', 'pending')),
             (dict(setting=1, prop='1', companion=True, zygisk=0), ('1', '1', '0', 'nozygisk')),
             (dict(setting=1, prop='1', companion=True), ('1', '1', '0', 'off')),
-            (dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1), ('1', '1', '1', 'on')),
+            (dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1), ('1', '1', '1', 'enabled')),
+            (dict(setting=1, prop='1', companion=True, companion_files=('active',), library=False),
+             ('1', '1', '0', 'none')),
             (dict(setting=1, prop='1', companion=True, companion_files=('active', 'disable')), ('1', '1', '0', 'none')),
             (dict(setting=1, prop='1', companion=True, companion_files=('active', 'remove')), ('1', '1', '0', 'none')),
         )

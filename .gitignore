@@ -21,3 +21,4 @@ video/build-inputs.json
 *.jks
 *.keystore
 *.password
+/src/overlay/node_modules/
