@@ -286,9 +286,19 @@ sounds and other mixer audio could then stop until the audio service restarted.
 Fire TV AV keeps the buffer until the mixer can release it on its next write.
 This fix applies even with native-rate PCM off.
 
+The same renderer could also wait forever once a track had run dry a few times, for
+example when an app was late with its audio: each time, the last write is shorter than
+a full buffer, and the renderer lost count. The high-resolution output then stayed
+taken until the audio service restarted. Fire TV AV makes the renderer count such
+writes in full.
+
 On PS7702.4965N and PS7718.5826N, a stereo mixer track kept playing through 20
 starts and stops of a float stereo stream with native-rate PCM on. It also
 kept playing through 20 starts and stops of a 5.1 stream with the option off.
+
+On PS7718.5826N, a stereo track that ran dry up to nine times on one
+high-resolution output played to its end in all 14 runs, with short writes of 1 to
+1535 frames. The one run that was captured matched the source after the fade-in.
 
 Fire TV AV restores the previous value of `highresaudio.enable` when the audio
 runtime stops and retries a failed restore before reconnecting. If Fire OS
