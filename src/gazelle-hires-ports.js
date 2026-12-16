@@ -33,6 +33,7 @@ function returnGazelleHiresSlots(hal, enabled, event) {
   const libc = Process.getModuleByName('libc.so');
   const [lock, unlock, post] = ['pthread_mutex_lock', 'pthread_mutex_unlock', 'sem_post'].map(name =>
     new NativeFunction(libc.getExportByName(name), 'int', ['pointer']));
+  let count = 0;
   return (stream, size) => {
     const port = stream.add(0x468).readPointer();
     if (!enabled() || port.isNull()) return;
@@ -41,17 +42,21 @@ function returnGazelleHiresSlots(hal, enabled, event) {
     if (size >= period) return;
     const mutex = stream.add(0x128).readPointer().add(0x110b4).readPointer().add(0x24);
     let returned = false;
-    lock(mutex);
+    if (lock(mutex) !== 0) return;
     try {
       const played = port.add(0x40).readU64().toNumber();
       const counted = played + period - size;
-      port.add(0x40).writeU64(counted);
       returned = Math.floor(counted / period) > Math.floor(played / period);
-      if (returned) post(port.add(0x38));
+      // Without the slot, the missing part doesn't count as played either.
+      if (returned && post(port.add(0x38)) !== 0) return;
+      port.add(0x40).writeU64(counted);
     } finally {
       unlock(mutex);
     }
-    if (returned) event('hires-port-slot-returned', {size, period});
+    if (!returned) return;
+    // An app can send short writes all the time: log slots 1, 2, 4, 8 and so on, with the count.
+    count++;
+    if ((count & (count - 1)) === 0) event('hires-port-slot-returned', {size, period, count});
   };
 }
 

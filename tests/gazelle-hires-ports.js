@@ -15,7 +15,7 @@ const FRAME = 8, PERIOD = 1536 * FRAME;
 function fixture({guarded = true, changed = null, chunk = 384 * FRAME} = {}) {
   const base = 0x100000, stream = 0x500000, adev = 0x600000, renderer = 0x700000, port = 0x800000;
   const memory = new Map(), attached = new Map(), hooks = [], events = [];
-  let enabled = true, locked = false, slots = 2, pushed = 0, played = 0;
+  let enabled = true, locked = false, slots = 2, pushed = 0, played = 0, posts = 0, failing = '';
   const P = value => ({value, isNull: () => value === 0, add: n => P(value + n), sub: p => P(value - p.value),
     equals: p => value === p.value, toString: () => '0x' + value.toString(16), toUInt32: () => value >>> 0,
     readPointer: () => P(memory.get(value) ?? 0), writePointer: p => memory.set(value, p.value),
@@ -25,9 +25,26 @@ function fixture({guarded = true, changed = null, chunk = 384 * FRAME} = {}) {
     writeU64: n => { assert(locked, 'the count of played bytes changes only with the renderer locked'); memory.set(value, n); }});
   const hal = {base: P(base), getExportByName: name => P(base + (name === 'hires_chk_render' ? RENDER : STOP))};
   const libc = {
-    pthread_mutex_lock: p => { assert.equal(p.value, renderer + 0x24); assert(!locked); locked = true; },
-    pthread_mutex_unlock: p => { assert.equal(p.value, renderer + 0x24); assert(locked); locked = false; },
-    sem_post: p => { assert.equal(p.value, port + 0x38); slots++; }
+    pthread_mutex_lock: p => {
+      assert.equal(p.value, renderer + 0x24);
+      assert(!locked);
+      if (failing === 'pthread_mutex_lock') return 22;
+      locked = true;
+      return 0;
+    },
+    pthread_mutex_unlock: p => {
+      assert.equal(p.value, renderer + 0x24);
+      assert(locked, 'only a mutex that was locked is unlocked');
+      locked = false;
+      return 0;
+    },
+    sem_post: p => {
+      assert.equal(p.value, port + 0x38);
+      if (failing === 'sem_post') return -1;
+      slots++;
+      posts++;
+      return 0;
+    }
   };
   const context = {NULL: P(0), Memory: {alloc: () => P(0x900000)}, Process: {getModuleByName: name => {
     assert.equal(name, 'libc.so');
@@ -74,7 +91,9 @@ function fixture({guarded = true, changed = null, chunk = 384 * FRAME} = {}) {
     return args[0].value;
   }
   return {write, play, stop, events, hooks, stream, closePort: () => memory.set(stream + 0x468, 0),
-    disable: () => { enabled = false; }, slots: () => slots, counted: () => memory.get(port + 0x40) ?? 0, played: () => played / FRAME, kinds: () => events.map(e => e.kind)};
+    disable: () => { enabled = false; }, fail: name => { failing = name; }, slots: () => slots, posts: () => posts,
+    counted: () => memory.get(port + 0x40) ?? 0, played: () => played / FRAME, kinds: () => events.map(e => e.kind),
+    logged: () => events.filter(e => e.kind === 'hires-port-slot-returned').map(e => e.count)};
 }
 
 // A Cube 3 whose hi-res output hung had 112 writes done with 169364 frames, 169344 of them played (it plays 384 at a
@@ -145,6 +164,30 @@ for (const size of [0, 1, 100, 383, 404, 760, 1000, 1535]) {
   assert.equal(hung, 400, 'the same writes hang the queue without the fix');
 }
 
+// The mutex can't be locked, or the slot can't be posted: nothing is counted, returned or logged for that write. One
+// such write isn't enough to hang the queue, and the next ones count again.
+for (const name of ['pthread_mutex_lock', 'sem_post']) {
+  const t = fixture();
+  assert(t.write(300 * FRAME));
+  assert.equal(t.counted(), 1236 * FRAME);
+  t.fail(name);
+  assert(t.write(300 * FRAME));
+  assert.equal(t.counted(), 1236 * FRAME, name + ' failed, so the count stays');
+  assert.equal(t.slots(), 0);
+  assert.deepEqual(t.kinds(), ['hires-port-guard-installed']);
+  t.fail('');
+  assert.equal(run(t, [...trial, ...Array(200).fill(1536)]), 0);
+  assert.equal(t.logged()[0], 1, 'a slot that was not returned is not in the count');
+}
+
+// Short writes all the time: a few lines with the count so far, not one for each slot.
+{
+  const t = fixture();
+  assert.equal(run(t, Array(480).fill(100)), 0);
+  assert(t.posts() > 256 && t.posts() < 512);
+  assert.deepEqual(t.logged(), [1, 2, 4, 8, 16, 32, 64, 128, 256]);
+}
+
 // No port (the hi-res path no longer applies), or the runtime is closing: nothing is touched.
 for (const prepare of [t => t.closePort(), t => t.disable()]) {
   const t = fixture();
@@ -172,4 +215,4 @@ for (const code of [PUSH_CODE + ':' + 0x718, TASK_CODE + ':' + 0x5e8]) {
   assert.deepEqual(t.kinds(), ['hires-port-guard-skipped']);
   assert.equal(t.hooks.length, 0);
 }
-console.log('PASS: short writes no longer hang the hi-res queue, full writes unchanged, room in the queue, stop guard, code checks');
+console.log('PASS: short writes no longer hang the hi-res queue, full writes unchanged, room in the queue, failed calls, few log lines, stop guard, code checks');
