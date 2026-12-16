@@ -185,11 +185,11 @@ is active. Float stereo, 32-bit PCM and PCM above 48 kHz can then use the
 high-resolution output. Fire OS can still mix in system sounds. Supported 5.1
 and 7.1 PCM tracks already use this output with the setting off.
 
-### Zygisk companion for AudioTrack apps
+### Zygisk companion for AudioTrack and OpenSL ES apps
 
 Android’s mixer normally plays 16-bit stereo at 48 kHz and copies mono to left
 and right. To keep the source rate for those tracks in apps that use Java
-`AudioTrack`, install `firetv-av-native-pcm-v*.zip` from the same release as
+`AudioTrack` or OpenSL ES, install `firetv-av-native-pcm-v*.zip` from the same release as
 the main module. Turn on **Zygisk** in Magisk and **Native-rate PCM over HDMI**
 in Fire TV AV, then reboot. Zygisk is a system-wide Magisk setting. If you
 leave it off, Magisk skips the companion and Fire TV AV still runs.
@@ -206,6 +206,13 @@ player falls back to the format and layout it requested.
 - The companion converts 16-bit stereo at 44.1 and 48 kHz to float stereo.
 - It converts 16-bit or float mono at 44.1 to 192 kHz to float stereo with
   identical samples on the left and right. The receiver can then upmix the signal.
+
+OpenSL ES players that play from a buffer queue get the same conversion.
+Their mono always goes left and right, because OpenSL ES has no way to mark a
+track as movie audio. AAudio streams are left alone: AAudio tells the app which
+format its stream really has, so a 16-bit stream can't be converted without the
+app noticing. AAudio's default format is float, which can use the
+high-resolution output without the companion.
 
 ### Mono movie tracks
 
@@ -238,7 +245,7 @@ audio, and apps not listed here were not tested.
 | Amazon Music, HD on | Float, 192 kHz, also for 44.1 kHz songs (the app resamples them) | Fire TV AV only |
 | Amazon Music, HD off; VRT MAX | 16-bit stereo, 48 kHz | The companion |
 | Paramount+ | 16-bit stereo, 48 kHz | The companion (it converted the track; playback not tested since the mixer fix below) |
-| Spotify | 16-bit, 44.1 kHz, through OpenSL ES | Not covered: Android's mixer resamples it to 48 kHz |
+| Spotify | 16-bit, 44.1 kHz, through OpenSL ES | The companion (not tested yet) |
 | Netflix, Prime Video, Apple TV, Disney+, Amazon Music Atmos songs | Dolby bitstream (AC-3, E-AC-3, E-AC-3 JOC) | Not affected: passthrough as before |
 
 ### Playback tests
@@ -312,8 +319,11 @@ module reconnects. Stop and reopen playback to restore the source rate.
   This test covered decoded PCM only.
 - Fire OS fades in the first 1536 frames (35 ms at 44.1 kHz, 8 ms at 192 kHz)
   each time the output opens.
-- The companion converts tracks only for apps using Java `AudioTrack`. 16-bit
-  stereo from OpenSL ES or AAudio still goes through the mixer.
+- AAudio streams are not converted: 16-bit stereo and mono from AAudio still go
+  through the mixer.
+- Android doesn't run an app's own audio effects (an equalizer, for instance) or
+  playback rate changes on a direct output such as the high-resolution one: a
+  converted track plays without them (from Android 9's source; not tested).
 - Native-rate PCM changes take a reboot. Apps read the mono setting when they
   start: restart them after changing it.
 - While system sounds or other mixer audio play, Fire OS mixes them into the hi-res

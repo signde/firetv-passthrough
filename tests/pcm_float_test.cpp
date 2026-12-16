@@ -13,6 +13,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -97,14 +98,33 @@ int failures = 0;
 
 // AudioTrack::set: records each call, fails a float open when floatFails.
 struct SetCall {
-    uint32_t format, channelMask;
+    uint32_t format, channelMask, flags;
+    void *cbf;
 };
 std::vector<SetCall> setCalls;
 bool floatFails = false;
-int fakeSet(void *, int, uint32_t, uint32_t format, uint32_t channelMask, size_t, uint32_t, void *, void *, int32_t,
-            void *const *, bool, int, int, const void *, uint32_t, int, const audio_attributes_t *, bool, float, int) {
-    setCalls.push_back({format, channelMask});
+int fakeSet(void *, int, uint32_t, uint32_t format, uint32_t channelMask, size_t, uint32_t flags, void *cbf, void *,
+            int32_t, void *const *, bool, int, int, const void *, uint32_t, int, const audio_attributes_t *, bool,
+            float, int) {
+    setCalls.push_back({format, channelMask, flags, cbf});
     return floatFails && format == kFormatPcmFloat ? -22 : 0;
+}
+
+// Fire OS's AudioTrack constructor: calls set() through libaudioclient's own PLT, which the library hooks (twice
+// when setsTwice).
+bool setsTwice = false;
+void *fakeConstruct(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
+                    size_t frameCount, uint32_t flags, CallbackFn cbf, void *user, int32_t notificationFrames,
+                    int sessionId, int transferType, const void *offloadInfo, uint32_t uid, int pid,
+                    const audio_attributes_t *attributes, bool doNotReconnect, float maxRequiredSpeed,
+                    int selectedDeviceId) {
+    void *noBuffer = nullptr;
+    for (int i = 0; i < (setsTwice ? 2 : 1); i++)
+        hookedClientSet(self, streamType, sampleRate, format, channelMask, frameCount, flags,
+                        reinterpret_cast<void *>(cbf), user, notificationFrames, &noBuffer, false, sessionId,
+                        transferType, offloadInfo, uid, pid, attributes, doNotReconnect, maxRequiredSpeed,
+                        selectedDeviceId);
+    return self;
 }
 
 // AudioTrack::write: keeps what it is given, accepting at most `accept` bytes per call (all when 0); a call listed in
@@ -289,15 +309,213 @@ void testPartialWrites() {
     forget(&track);
 }
 
+// libwilhelm's callback: copies the next bytes of `source` into the buffer, at most `give` bytes, and reports what it
+// copied, or `reply` bytes when replying is set. Records the event, user and info of each call.
+std::mutex appLock;
+std::vector<uint8_t> source;
+size_t sourceAt = 0;
+size_t give = SIZE_MAX;
+bool replying = false;
+size_t reply = 0;
+int lastEvent = -1;
+void *lastUser = nullptr, *lastInfo = nullptr;
+size_t lastAsked = 0;
+void slesApp(int event, void *user, void *info) {
+    std::lock_guard<std::mutex> guard(appLock);
+    lastEvent = event;
+    lastUser = user;
+    lastInfo = info;
+    if (event != kEventMoreData) return;
+    auto *buffer = static_cast<TrackBuffer *>(info);
+    lastAsked = buffer->size;
+    size_t n = std::min({buffer->size, give, source.size() - sourceAt});
+    if (n > 0) memcpy(buffer->raw, source.data() + sourceAt, n);
+    sourceAt += n;
+    buffer->size = replying ? reply : n;
+}
+void otherApp(int, void *, void *) {}
+
+template <typename T>
+void setSource(const std::vector<T> &samples) {
+    source.assign(reinterpret_cast<const uint8_t *>(samples.data()),
+                  reinterpret_cast<const uint8_t *>(samples.data() + samples.size()));
+    sourceAt = 0;
+    give = SIZE_MAX;
+    replying = false;
+}
+
+// libwilhelm's constructor call as Fire OS makes it: no attributes, transfer default, the player as user, and
+// fast and raw output flags (performance mode latency, the default).
+void *openSles(void *track, uint32_t rate, uint32_t format, uint32_t mask, uint32_t flags = 0x104,
+               CallbackFn cbf = slesApp, int stream = kStreamMusic, const audio_attributes_t *attributes = nullptr,
+               int transferType = kTransferDefault) {
+    return hookedConstruct(track, stream, rate, format, mask, 0, flags, cbf, track, -4, 0, transferType, nullptr,
+                           static_cast<uint32_t>(-1), -1, attributes, false, 1.0f, 0);
+}
+
+// AudioTrack's thread asking the last opened track's callback for `frames` frames of `outFrame` bytes: returns the
+// size the callback reports, and keeps the buffer in `written`.
+size_t pull(void *user, size_t frames, size_t outFrame) {
+    written.assign(frames * outFrame, 0xa5);
+    TrackBuffer buffer = {frames, frames * outFrame, written.data()};
+    reinterpret_cast<CallbackFn>(setCalls.back().cbf)(kEventMoreData, user, &buffer);
+    return buffer.size;
+}
+
+bool opened(const SetCall &call, uint32_t format, uint32_t mask, uint32_t flags, CallbackFn cbf) {
+    return call.format == format && call.channelMask == mask && call.flags == flags &&
+           call.cbf == reinterpret_cast<void *>(cbf);
+}
+
+void testOpenSl() {
+    puts("OpenSL ES: a player's track opens as float, and its callback's buffers are converted exactly");
+    char a, b, c;
+    resetFakes();
+    CHECK(openSles(&a, 44100, kFormatPcm16, kChannelOutStereo) == &a);
+    CHECK(setCalls.size() == 1 &&
+          opened(setCalls[0], kFormatPcmFloat, kChannelOutStereo, 0, convertingCallback<kStereo16>));
+    CHECK(kindOf(&a) == kNone);  // not a Java track: nothing to forget
+    setSource(std::vector<int16_t>{-32768, 32767, 1, -1, 5, 6});
+    CHECK(pull(&a, 3, 8) == 24 && lastAsked == 12 && lastUser == &a);
+    std::vector<float> out = floats();
+    CHECK(out.size() == 6 && out[0] == -1.0f && out[1] == 32767 / 32768.0f && out[2] == 1 / 32768.0f &&
+          out[3] == -1 / 32768.0f && out[4] == 5 / 32768.0f && out[5] == 6 / 32768.0f);
+
+    // One and a half frames: one converted, the half kept as part of a frame.
+    setSource(std::vector<int16_t>{7, 8, 9, 10});
+    give = 6;
+    CHECK(pull(&a, 2, 8) == 8 + 2);
+    out = floats();
+    CHECK(out[0] == 7 / 32768.0f && out[1] == 8 / 32768.0f);
+    // Nothing: no data. More than asked: AudioTrack stops the callbacks.
+    give = 0;
+    CHECK(pull(&a, 2, 8) == 0);
+    replying = true;
+    reply = 9;
+    CHECK(pull(&a, 2, 8) == SIZE_MAX);
+    // A large buffer is asked for in chunks.
+    setSource(std::vector<int16_t>(4 * kChunkFrames, 3));
+    CHECK(pull(&a, 2 * kChunkFrames, 8) == kChunkFrames * 8 && lastAsked == kChunkFrames * 4);
+    CHECK(counted::largest <= kChunkFrames * 6 * sizeof(float));
+    // Other events pass straight through.
+    int marker;
+    reinterpret_cast<CallbackFn>(setCalls.back().cbf)(1, &a, &marker);  // EVENT_UNDERRUN
+    CHECK(lastEvent == 1 && lastUser == &a && lastInfo == &marker);
+
+    // Float mono at 48 kHz, with performance mode none: float stereo, left and right.
+    resetFakes();
+    openSles(&b, 48000, kFormatPcmFloat, kChannelOutMono, 0);
+    CHECK(opened(setCalls.back(), kFormatPcmFloat, kChannelOutStereo, 0, convertingCallback<kMonoFloatStereo>));
+    setSource(std::vector<float>{0.25f, -0.5f});
+    CHECK(pull(&b, 2, 8) == 16);
+    out = floats();
+    CHECK(out[0] == 0.25f && out[1] == 0.25f && out[2] == -0.5f && out[3] == -0.5f);
+
+    // A movie track with attributes, centre on: 16-bit mono to the center of float 5.1.
+    resetFakes();
+    monoCenter = true;
+    origDevicesForStream = fakeDevices;
+    audio_attributes_t movie = media(kContentMovie);
+    openSles(&c, 48000, kFormatPcm16, kChannelOutMono, 0x8, slesApp, kStreamMusic, &movie);
+    CHECK(opened(setCalls.back(), kFormatPcmFloat, kChannelOut5Point1, 0, convertingCallback<kMono16Center>));
+    setSource(std::vector<int16_t>{100});
+    CHECK(pull(&c, 1, 24) == 24);
+    out = floats();
+    CHECK(out[2] == 100 / 32768.0f && out[0] == 0 && out[1] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0);
+}
+
+void testOpenSlLeftAlone() {
+    puts("OpenSL ES: other tracks, and tracks whose float open fails, open as the app asked");
+    char track;
+    audio_attributes_t game = media(kContentUnknown);
+    game.usage = 14;  // AUDIO_USAGE_GAME
+    struct {
+        const char *what;
+        uint32_t rate, format, mask, flags;
+        CallbackFn cbf;
+        int stream;
+        const audio_attributes_t *attributes;
+        int transferType;
+        const char *property;
+    } cases[] = {
+        {"direct flag", 44100, kFormatPcm16, kChannelOutStereo, 0x1, slesApp, kStreamMusic, nullptr, 0, "1"},
+        {"system stream", 44100, kFormatPcm16, kChannelOutStereo, 0x104, slesApp, 1, nullptr, 0, "1"},
+        {"game usage", 44100, kFormatPcm16, kChannelOutStereo, 0x104, slesApp, kStreamMusic, &game, 0, "1"},
+        {"another callback", 44100, kFormatPcm16, kChannelOutStereo, 0x104, otherApp, kStreamMusic, nullptr, 0, "1"},
+        {"hi-res path off", 44100, kFormatPcm16, kChannelOutStereo, 0x104, slesApp, kStreamMusic, nullptr, 0, "0"},
+        {"16-bit stereo at 96 kHz", 96000, kFormatPcm16, kChannelOutStereo, 0x104, slesApp, kStreamMusic, nullptr, 0,
+         "1"},
+        {"transfer sync", 44100, kFormatPcm16, kChannelOutStereo, 0, slesApp, kStreamMusic, nullptr, kTransferSync,
+         "1"},
+    };
+    for (const auto &c : cases) {
+        resetFakes();
+        property = c.property;
+        openSles(&track, c.rate, c.format, c.mask, c.flags, c.cbf, c.stream, c.attributes, c.transferType);
+        bool asAsked = setCalls.size() == 1 && opened(setCalls[0], c.format, c.mask, c.flags, c.cbf);
+        if (!asAsked) printf("  case: %s\n", c.what);
+        CHECK(asAsked);
+    }
+
+    // A refused float track: opened again as the app asked.
+    resetFakes();
+    floatFails = true;
+    openSles(&track, 44100, kFormatPcm16, kChannelOutStereo);
+    CHECK(setCalls.size() == 2);
+    CHECK(opened(setCalls[0], kFormatPcmFloat, kChannelOutStereo, 0, convertingCallback<kStereo16>));
+    CHECK(opened(setCalls[1], kFormatPcm16, kChannelOutStereo, 0x104, slesApp));
+
+    // Only the set() call inside libwilhelm's constructor call converts: another constructor's passes through.
+    resetFakes();
+    openSles(&track, 44100, kFormatPcm16, kChannelOutStereo);
+    void *noBuffer = nullptr;
+    hookedClientSet(&track, kStreamMusic, 44100, kFormatPcm16, kChannelOutStereo, 0, 0x104,
+                    reinterpret_cast<void *>(slesApp), nullptr, 0, &noBuffer, false, 0, kTransferDefault, nullptr, 0,
+                    0, nullptr, false, 1.0f, 0);
+    CHECK(setCalls.size() == 2 && opened(setCalls[1], kFormatPcm16, kChannelOutStereo, 0x104, slesApp));
+    // Nor does a second set() call inside it.
+    resetFakes();
+    setsTwice = true;
+    openSles(&track, 44100, kFormatPcm16, kChannelOutStereo);
+    setsTwice = false;
+    CHECK(setCalls.size() == 2 &&
+          opened(setCalls[0], kFormatPcmFloat, kChannelOutStereo, 0, convertingCallback<kStereo16>) &&
+          opened(setCalls[1], kFormatPcm16, kChannelOutStereo, 0x104, slesApp));
+}
+
+void testOpenSlThreadBuffers() {
+    puts("OpenSL ES: each callback thread's buffer is freed when the thread exits");
+    char track;
+    resetFakes();
+    openSles(&track, 48000, kFormatPcm16, kChannelOutMono);
+    auto callback = reinterpret_cast<CallbackFn>(setCalls.back().cbf);
+    setSource(std::vector<int16_t>(480 * 10, 1));
+    size_t before = counted::held();
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 10; i++)
+        threads.emplace_back([callback, &track] {
+            std::vector<float> out(480 * 2);
+            TrackBuffer buffer = {480, out.size() * sizeof(float), out.data()};
+            callback(kEventMoreData, &track, &buffer);
+        });
+    for (auto &thread : threads) thread.join();
+    CHECK(counted::held() == before);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed
     origSet = fakeSet;
     origWrite = fakeWrite;
-    if (pthread_key_create(&scratchKey, freeScratch) != 0) return 2;
+    origClientSet = fakeSet;
+    origConstruct = fakeConstruct;
+    if (pthread_key_create(&scratchKey, freeScratch) != 0 || pthread_key_create(&slesKey, nullptr) != 0) return 2;
     testConversion();
     testFallback();
     testThreadBuffers();
     testPartialWrites();
+    testOpenSl();
+    testOpenSlLeftAlone();
+    testOpenSlThreadBuffers();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;
