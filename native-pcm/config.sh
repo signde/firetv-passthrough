@@ -6,5 +6,5 @@ MONO_MOVIE_CENTER=0
 
 # Fire OS has one hi-res output. 0: a paused app keeps it, and the next app's stereo goes through Android's mixer. 1: a
 # paused app gives it up when another app wants it, and skips up to about a quarter of a second when it plays again.
-# Change here, then reboot.
+# Change in Fire TV AV or here, then reboot.
 HIRES_HANDOFF=0

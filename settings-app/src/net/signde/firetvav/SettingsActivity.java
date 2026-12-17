@@ -16,12 +16,13 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, OVERLAY = 9, FILTERS = 10, RESET = 11;
-    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "overlay"};
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, FILTERS = 11, RESET = 12;
+    private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
+        "overlay"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Native-rate PCM over HDMI", "Mono movie tracks", "Developer Tools audio overlay",
-        "Picture filters", "Restore picture defaults"};
+        "Native-rate PCM over HDMI", "Mono movie tracks", "Release when paused",
+        "Developer Tools audio overlay", "Picture filters", "Restore picture defaults"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -42,6 +43,8 @@ public final class SettingsActivity extends Activity {
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
     // Rows on the Picture filters page: the four filters and Restore picture defaults.
     private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == RESET; }
+    // Options of native-rate PCM, drawn under it and shown only while that is on.
+    private static boolean pcmOption(int i) { return i == MONO || i == HANDOFF; }
     private TextView text(int size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setTextSize(size); t.setTextColor(color);
@@ -72,9 +75,9 @@ public final class SettingsActivity extends Activity {
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(filterRow(i) || i == MONO ? 72 : 76));
-            box.topMargin = dp(i == MONO ? 4 : 8);
-            if (i == MONO) box.leftMargin = dp(40);  // an option of native-rate PCM, drawn under it
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 92 : filterRow(i) || pcmOption(i) ? 72 : 76));
+            box.topMargin = dp(pcmOption(i) ? 4 : 8);
+            if (pcmOption(i)) box.leftMargin = dp(40);
             page.addView(row, box);
             LinearLayout words = new LinearLayout(this); words.setOrientation(LinearLayout.VERTICAL);
             row.addView(words, new LinearLayout.LayoutParams(0,-2,1));
@@ -105,13 +108,14 @@ public final class SettingsActivity extends Activity {
         showRows();
         rows[focus].requestFocus();
     }
-    // Mono movie tracks is an option of native-rate PCM: shown only while that is on.
     private boolean shown(int i) {
-        return filterRow(i) == picture && (i != MONO || available[PCM] && selected[PCM]);
+        return filterRow(i) == picture && (!pcmOption(i) || available[PCM] && selected[PCM]);
     }
     private void showRows() {
-        if (!shown(MONO) && rows[MONO].isFocused()) rows[PCM].requestFocus();
-        for (int i = 0; i < rows.length; i++) rows[i].setVisibility(shown(i) ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < rows.length; i++) {
+            if (pcmOption(i) && !shown(i) && rows[i].isFocused()) rows[PCM].requestFocus();
+            rows[i].setVisibility(shown(i) ? View.VISIBLE : View.GONE);
+        }
     }
     @Override public void onBackPressed() {
         if (picture) page(false, FILTERS);
@@ -139,7 +143,8 @@ public final class SettingsActivity extends Activity {
         details[2].setText(!s[5].equals(s[6]) ? "Fire OS setting differs from your selection" :
             selected[2] ? "Automatic prompt suppressed at startup" : "Fire OS can show the prompt at startup");
         // Native-rate PCM is in this module; 16-bit and mono apps also need the Zygisk companion, which keeps the
-        // mono setting. The boot marker indicates configuration, not per-player conversion.
+        // settings for mono and for a paused app's hi-res output. The boot marker indicates configuration, not
+        // per-player conversion.
         String pcm = s[2+PCM*2], companion = s[2+MONO*2], floatOnly = "For float PCM. ";
         available[MONO] = companion.equals("nozygisk") || companion.equals("off") || companion.equals("enabled");
         details[PCM].setText(!available[PCM] ? "Cube 3 only" :
@@ -156,6 +161,13 @@ public final class SettingsActivity extends Activity {
         details[MONO].setText(!available[MONO] ? "Needs the Zygisk companion module" :
             !pcm.equals("1") || !companion.equals("enabled") ? "Takes effect when native-rate PCM and the companion are enabled" :
             (selected[MONO] ? "Center channel" : "Left and right") + " over HDMI. Restart the player app after changing.");
+        String handoff = s[2+HANDOFF*2];
+        available[HANDOFF] = available[MONO] && !handoff.equals("outdated");
+        details[HANDOFF].setText(handoff.equals("outdated") ? "Update the companion module to use this" :
+            !available[HANDOFF] ? "Needs the Zygisk companion module" :
+            !pcm.equals("1") || !companion.equals("enabled") ? "Takes effect when native-rate PCM and the companion are enabled" :
+            "Some paused apps hold native-rate output in the background. This releases it for other apps to use.\n" +
+            "A released app skips up to ¼ second when it resumes. Reboot after changing.");
         String overlay = s[2+OVERLAY*2];
         details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
             overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :

@@ -289,9 +289,10 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.assertEqual(prop, '0')
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
-               zygisk=1, mono=0, companion_files=(), pending=False, library=True, overlay=None):
+               zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
-        and both config files. runtime: files in the runtime's state folder (ready, hires-guard)."""
+        and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
+        runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting."""
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
         modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
@@ -322,7 +323,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 (native/'zygisk/armeabi-v7a.so').write_bytes(b'test-library')
             (native/'module.prop').write_text('id=firetv_native_pcm\n')
             (native/'config.sh').write_text((ROOT/'native-pcm/config.sh').read_text().replace(
-                'MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}'))
+                'MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}').replace(
+                'HIRES_HANDOFF=0\n', '' if handoff is None else f'HIRES_HANDOFF={handoff}\n'))
             for name in companion_files:
                 (native/name).touch()
         if pending:
@@ -345,10 +347,11 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads ten pairs: MVC, AC-4, remote, four filters, PCM, mono, overlay.
-        self.assertEqual(len(fields), 21)
+        # The app reads eleven pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay.
+        self.assertEqual(len(fields), 23)
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
-        self.assertEqual(fields[19:21], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
+        self.handoff = tuple(fields[19:21])
+        self.assertEqual(fields[21:23], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
             command, ['1', overlay] if overlay is not None else ['0', 'off']))
         return (fields[0], tuple(fields[15:19]), (ftav/'config.sh').read_text(),
                 (native/'config.sh').read_text() if companion else None)
@@ -405,6 +408,49 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         # Without the companion there is no mono setting to change.
         result, fields, _, _ = self.bridge('mono1', setting=1)
         self.assertEqual((result, fields[2:]), ('failed', ('0', 'none')))
+
+    def test_settings_bridge_hires_handoff(self):
+        on = dict(setting=1, prop='1', companion=True, companion_files=('active',))
+        # (saved, status): the companion's status, or outdated for one from before the setting.
+        cases = (
+            (dict(device='karat'), ('0', 'unavailable')),
+            (dict(setting=1, prop='1'), ('0', 'none')),
+            (dict(setting=1, prop='1', pending=True), ('0', 'pending')),
+            (dict(on), ('0', 'enabled')),
+            (dict(on, handoff=1), ('1', 'enabled')),
+            (dict(on, handoff=1, zygisk=0), ('1', 'nozygisk')),
+            (dict(on, handoff=1, companion_files=()), ('1', 'off')),
+            (dict(on, handoff=1, companion_files=('active', 'disable')), ('0', 'none')),
+            (dict(on, handoff=None), ('0', 'outdated')),
+            (dict(on, handoff=None, zygisk=0), ('0', 'outdated')),
+        )
+        for options, expected in cases:
+            result, fields, _, _ = self.bridge(**options)
+            self.assertEqual((result, self.handoff), ('ok', expected), options)
+        # An outdated companion still shows its own status and mono setting.
+        _, fields, _, _ = self.bridge(**on, mono=1, handoff=None)
+        self.assertEqual(fields[2:], ('1', 'enabled'))
+        # The switch edits only its own line in the companion's config.
+        main = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', 'ENABLE_NATIVE_RATE_PCM=1')
+        companion = (ROOT/'native-pcm/config.sh').read_text()
+        for mono in (0, 1):
+            saved = companion.replace('MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}')
+            enabled = saved.replace('HIRES_HANDOFF=0', 'HIRES_HANDOFF=1')
+            result, fields, config, native = self.bridge('handoff1', **on, mono=mono)
+            self.assertEqual((result, self.handoff, fields[2], config, native),
+                             ('ok', ('1', 'enabled'), str(mono), main, enabled))
+            result, fields, config, native = self.bridge('handoff0', **on, mono=mono, handoff=1)
+            self.assertEqual((result, self.handoff, fields[2], config, native),
+                             ('ok', ('0', 'enabled'), str(mono), main, saved))
+        # The mono switch leaves it alone.
+        _, _, _, native = self.bridge('mono1', **on, handoff=1)
+        self.assertEqual(native, enabled)
+        # Nothing to change without the companion, or in one from before the setting.
+        result, _, _, _ = self.bridge('handoff1', setting=1)
+        self.assertEqual((result, self.handoff), ('failed', ('0', 'none')))
+        result, _, _, native = self.bridge('handoff1', **on, handoff=None)
+        self.assertEqual((result, self.handoff, native),
+                         ('failed', ('0', 'outdated'), companion.replace('HIRES_HANDOFF=0\n', '')))
 
     def test_gazelle_fresh_install(self):
         result = self.install()

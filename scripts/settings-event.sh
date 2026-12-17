@@ -8,7 +8,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|overlay[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -42,6 +42,13 @@ case "$command" in
         # The mono setting belongs to the Zygisk companion module.
         if [ -f "$companion/config.sh" ]; then
             sed -i "s/^MONO_MOVIE_CENTER=.*/MONO_MOVIE_CENTER=${command#mono}/" "$companion/config.sh" || result=failed
+        else
+            result=failed
+        fi ;;
+    handoff?)
+        # So does whether a paused app gives up the hi-res output. Companions before that setting have no line for it.
+        if grep -q '^HIRES_HANDOFF=' "$companion/config.sh" 2>/dev/null; then
+            sed -i "s/^HIRES_HANDOFF=.*/HIRES_HANDOFF=${command#handoff}/" "$companion/config.sh" || result=failed
         else
             result=failed
         fi ;;
@@ -79,15 +86,20 @@ if [ "$(getprop ro.product.device)" = gazelle ]; then
     else pcm=0
     fi
 fi
-# The Zygisk companion, which keeps the mono setting: none, pending (installed, reboot to finish), nozygisk (Magisk
-# skips it), off or enabled. The boot marker cannot confirm which players are converting audio.
+# The Zygisk companion, which keeps the mono and hi-res output settings: none, pending (installed, reboot to finish),
+# nozygisk (Magisk skips it), off or enabled. The boot marker cannot confirm which players are converting audio.
+# For the hi-res output setting also outdated: a companion from before it.
 native=unavailable
 mono=0
+handoff=0
+outdated=0
 if [ "$pcm" != unavailable ]; then
     native=none
     if [ -f "$companion/module.prop" ] && [ -s "$companion/zygisk/armeabi-v7a.so" ] &&
        [ -f "$companion/config.sh" ] && [ ! -e "$companion/disable" ] && [ ! -e "$companion/remove" ]; then
         mono=$(sed -n 's/^MONO_MOVIE_CENTER=\([01]\)$/\1/p' "$companion/config.sh" 2>/dev/null)
+        handoff=$(sed -n 's/^HIRES_HANDOFF=\([01]\)$/\1/p' "$companion/config.sh" 2>/dev/null)
+        grep -q '^HIRES_HANDOFF=' "$companion/config.sh" || outdated=1
         if [ "$(/data/adb/magisk/magisk --sqlite "SELECT value FROM settings WHERE key='zygisk'")" != value=1 ]; then
             native=nozygisk
         elif [ -f "$companion/active" ]; then
@@ -104,6 +116,8 @@ for key in $pq_options; do
     state="$state,$(pq_saved "$key"),$(pq_status "$key")"
 done
 state="$state,${ENABLE_NATIVE_RATE_PCM:-0},$pcm,${mono:-0},$native"
+[ "$outdated" = 0 ] || native=outdated
+state="$state,${handoff:-0},$native"
 overlay=off
 if [ "$ENABLE_AUDIO_OVERLAY" = 1 ]; then
     overlay=$(cat /dev/firetv-av-ssm.state 2>/dev/null)

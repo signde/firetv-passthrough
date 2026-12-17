@@ -75,11 +75,12 @@ assert b'net.signde.firetvav/.SettingsActivity' in files['action.sh']
 assert b'pkg=net.signde.firetvav\n' in files['scripts/settings-watch.sh']
 assert b'/system/app/FireTVAV/FireTVAV.apk' in files['scripts/settings-watch.sh']
 assert b'content://net.signde.firetvav.bridge' in files['scripts/settings-event.sh']
-# Fire TV AV switches native-rate PCM in this module's config and the mono setting in the companion's.
+# Fire TV AV switches native-rate PCM in this module's config and the mono and hi-res output settings in the companion's.
 bridge = files['scripts/settings-event.sh']
-assert b'pcm[01]|mono[01]' in bridge
+assert b'pcm[01]|mono[01]|handoff[01]' in bridge
 assert b's/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh"' in bridge
 assert b's/^MONO_MOVIE_CENTER=.*/MONO_MOVIE_CENTER=${command#mono}/" "$companion/config.sh"' in bridge
+assert b's/^HIRES_HANDOFF=.*/HIRES_HANDOFF=${command#handoff}/" "$companion/config.sh"' in bridge
 assert b'companion=${MODDIR%/*}/firetv_native_pcm' in bridge
 assert b'getevent' not in files['action.sh']
 assert b'HIDE_REMOTE_PROMPT=0' in files['config.sh']
