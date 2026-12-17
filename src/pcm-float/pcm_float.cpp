@@ -1,5 +1,5 @@
-// Native-rate PCM for Java AudioTrack apps on Fire TV Cube 3: the Zygisk companion module's library (Fire OS 7 /
-// Android 9, 32-bit ARM).
+// Native-rate PCM for Java AudioTrack and OpenSL ES apps on Fire TV Cube 3: the Zygisk companion module's library
+// (Fire OS 7 / Android 9, 32-bit ARM).
 //
 // Fire OS has a hi-res PCM path: with highresaudio.enable set, an app's float, 32-bit or above-48 kHz track goes to
 // a direct output and Amazon's hires renderer, which writes it to HDMI at its own rate, unchanged. Multichannel PCM
@@ -18,6 +18,15 @@
 // the track is opened as the app asked. Java's AudioTrack still sees the track it asked for. JNI release and
 // finalize forget the track. Every other track passes through untouched. The library unloads itself from each app
 // before anything is hooked unless the module's post-fs-data.sh found Native-rate PCM on in Fire TV AV at boot.
+//
+// OpenSL ES buffer queue players get the same conversion. libwilhelm creates a player's AudioTrack with the
+// constructor hooked here (through libwilhelm's PLT), and the constructor calls set() through libaudioclient's own
+// PLT. That set() call opens a qualifying track as float, as a player in performance mode none, with output flags 0
+// like a Java track (the Cube's HDMI output has no fast mixer, so a fast request was denied anyway), and with a
+// callback around libwilhelm's: libwilhelm fills a buffer in the player's format, which is converted into the
+// track's. libwilhelm still sees the track it asked for. AAudio is left alone: its legacy path reads the format and
+// channel count back from its AudioTrack and reports them to the app, and its default format, float, takes the
+// hi-res path already.
 
 #include <android/log.h>
 #include <fcntl.h>
@@ -54,7 +63,10 @@ constexpr uint32_t kDeviceOutPersonal = 0x4 | 0x8 | 0x80 | 0x100 | 0x200 | 0x200
 constexpr uint32_t kUsageMedia = 1;
 constexpr uint32_t kContentUnknown = 0, kContentMusic = 2, kContentMovie = 3;
 constexpr uint32_t kAttrFlagHwAvSync = 0x10, kAttrFlagLowLatency = 0x100;
-constexpr int kTransferSync = 3;  // AudioTrack::TRANSFER_SYNC
+constexpr int kTransferDefault = 0, kTransferCallback = 1, kTransferSync = 3;  // AudioTrack::transfer_type
+constexpr int kEventMoreData = 0;                                             // AudioTrack::EVENT_MORE_DATA
+// The output flags an OpenSL ES performance mode asks for: fast, deep buffer, raw.
+constexpr uint32_t kPerformanceFlags = 0x4 | 0x8 | 0x100;
 
 struct audio_attributes_t {
     uint32_t content_type;
@@ -73,6 +85,19 @@ using SetFn = int (*)(void *self, int streamType, uint32_t sampleRate, uint32_t 
 using WriteFn = ssize_t (*)(void *self, const void *buffer, size_t userSize, bool blocking);
 using DevicesForStreamFn = uint32_t (*)(int stream);
 using JniVoidFn = void (*)(JNIEnv *, jobject);
+// AudioTrack's callback, and the AudioTrack::Buffer that EVENT_MORE_DATA passes it on Android 9.
+using CallbackFn = void (*)(int event, void *user, void *info);
+struct TrackBuffer {
+    size_t frameCount;
+    size_t size;
+    void *raw;
+};
+// The android::AudioTrack constructor libwilhelm calls (C1), with `this` first. It returns `this`.
+using ConstructFn = void *(*)(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
+                              size_t frameCount, uint32_t flags, CallbackFn cbf, void *user, int32_t notificationFrames,
+                              int sessionId, int transferType, const void *offloadInfo, uint32_t uid, int pid,
+                              const audio_attributes_t *attributes, bool doNotReconnect, float maxRequiredSpeed,
+                              int selectedDeviceId);
 
 constexpr const char *kSetSymbol =
     "_ZN7android10AudioTrack3setE19audio_stream_type_tj14audio_format_tjj20audio_output_flags_tPFviPvS4_ES4_"
@@ -80,11 +105,16 @@ constexpr const char *kSetSymbol =
     "attributes_tbfi";
 constexpr const char *kWriteSymbol = "_ZN7android10AudioTrack5writeEPKvjb";
 constexpr const char *kDevicesSymbol = "_ZN7android11AudioSystem19getDevicesForStreamE19audio_stream_type_t";
+constexpr const char *kConstructSymbol =
+    "_ZN7android10AudioTrackC1E19audio_stream_type_tj14audio_format_tjj20audio_output_flags_tPFviPvS4_ES4_i15audio_"
+    "session_tNS0_13transfer_typeEPK20audio_offload_info_tjiPK18audio_attributes_tbfi";
 constexpr const char *kMonoCenterOn = "MONO_MOVIE_CENTER=1";
 
 SetFn origSet = nullptr;
 WriteFn origWrite = nullptr;
 DevicesForStreamFn origDevicesForStream = nullptr;
+SetFn origClientSet = nullptr;  // set() as libaudioclient's own constructors call it
+ConstructFn origConstruct = nullptr;
 JniVoidFn origRelease = nullptr;
 JniVoidFn origFinalize = nullptr;
 jfieldID nativeTrackField = nullptr;
@@ -182,26 +212,36 @@ bool musicOnHdmi() {
     return (devices & kDeviceOutHdmi) && !(devices & kDeviceOutPersonal);
 }
 
-Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
-               void *const *sharedBuffer, int transferType, const audio_attributes_t *attributes) {
+// A media track: usage media, content unknown, music or movie, and no hardware A/V sync or low latency asked for.
+bool mediaAttributes(const audio_attributes_t *attributes) {
+    if (attributes == nullptr || attributes->usage != kUsageMedia) return false;
+    if (attributes->content_type != kContentUnknown && attributes->content_type != kContentMusic &&
+        attributes->content_type != kContentMovie)
+        return false;
+    return !(attributes->flags & (kAttrFlagHwAvSync | kAttrFlagLowLatency));
+}
+
+// How a track in this format is converted, only while the hi-res path is on.
+Kind formatKind(uint32_t sampleRate, uint32_t format, uint32_t channelMask, bool movie) {
     bool mono = channelMask == kChannelOutMono && (format == kFormatPcm16 || format == kFormatPcmFloat) &&
                 hiResRate(sampleRate);
     bool stereo = channelMask == kChannelOutStereo && format == kFormatPcm16 &&
                   (sampleRate == 44100 || sampleRate == 48000);
-    if (!mono && !stereo) return kNone;
-    if (flags != 0 || transferType != kTransferSync) return kNone;
-    if (sharedBuffer != nullptr && *sharedBuffer != nullptr) return kNone;
-    if (attributes == nullptr || attributes->usage != kUsageMedia) return kNone;
-    if (attributes->content_type != kContentUnknown && attributes->content_type != kContentMusic &&
-        attributes->content_type != kContentMovie)
-        return kNone;
-    if (attributes->flags & (kAttrFlagHwAvSync | kAttrFlagLowLatency)) return kNone;
-    // Never open a float track unless its writes will be converted, and only while the hi-res path is on.
-    if (origWrite == nullptr || !hiResEnabled()) return kNone;
+    if ((!mono && !stereo) || !hiResEnabled()) return kNone;
     if (stereo) return kStereo16;
-    bool center = monoCenter && attributes->content_type == kContentMovie && musicOnHdmi();
+    bool center = monoCenter && movie && musicOnHdmi();
     if (format == kFormatPcm16) return center ? kMono16Center : kMono16Stereo;
     return center ? kMonoFloatCenter : kMonoFloatStereo;
+}
+
+Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
+               void *const *sharedBuffer, int transferType, const audio_attributes_t *attributes) {
+    if (flags != 0 || transferType != kTransferSync) return kNone;
+    if (sharedBuffer != nullptr && *sharedBuffer != nullptr) return kNone;
+    if (!mediaAttributes(attributes)) return kNone;
+    // Never open a float track unless its writes will be converted.
+    if (origWrite == nullptr) return kNone;
+    return formatKind(sampleRate, format, channelMask, attributes->content_type == kContentMovie);
 }
 
 const char *describe(Kind kind) {
@@ -333,6 +373,122 @@ ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocki
     return static_cast<ssize_t>(done * inFrame);
 }
 
+// OpenSL ES. libwilhelm's callback, which the converting callbacks call: libwilhelm has one for all its players.
+std::atomic<CallbackFn> slesCallback{nullptr};
+// Each thread's conversion for the set() call that libwilhelm's constructor call is making: hookedConstruct sets it
+// and hookedClientSet takes it.
+pthread_key_t slesKey;
+
+// A buffer queue player's track to convert: media, by its attributes or, without them, the music stream (set() then
+// gives it usage media and content music); libwilhelm's callback; and no output flags but those of an OpenSL ES
+// performance mode.
+Kind slesQualifies(int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
+                   CallbackFn cbf, int transferType, const audio_attributes_t *attributes) {
+    if (cbf == nullptr || (transferType != kTransferDefault && transferType != kTransferCallback)) return kNone;
+    if ((flags & ~kPerformanceFlags) != 0) return kNone;
+    if (attributes != nullptr ? !mediaAttributes(attributes) : streamType != kStreamMusic) return kNone;
+    // Never open a float track unless its callback will be converted.
+    if (origClientSet == nullptr) return kNone;
+    Kind kind = formatKind(sampleRate, format, channelMask,
+                           attributes != nullptr && attributes->content_type == kContentMovie);
+    if (kind == kNone) return kNone;
+    CallbackFn expected = nullptr;
+    if (!slesCallback.compare_exchange_strong(expected, cbf, std::memory_order_acq_rel) && expected != cbf) {
+        LOGW("%s: a second OpenSL ES callback, leaving its track as it is", processName);
+        return kNone;
+    }
+    return kind;
+}
+
+// Fills a converted track's float buffer: libwilhelm's callback fills a buffer in the player's format, at most
+// kChunkFrames frames, which is converted into it. Other events pass straight through. A size past what was asked
+// stops the callbacks, as AudioTrack does for the app. A trailing part frame stays a part frame: AudioTrack releases
+// whole frames only, and reads a size of 0 as no data.
+template <Kind kind>
+void convertingCallback(int event, void *user, void *info) {
+    CallbackFn callback = slesCallback.load(std::memory_order_acquire);
+    if (event != kEventMoreData || info == nullptr) {
+        callback(event, user, info);
+        return;
+    }
+    auto *buffer = static_cast<TrackBuffer *>(info);
+    const size_t inFrame = inFrameBytes(kind), outFrame = outChannels(kind) * sizeof(float);
+    size_t frames = buffer->size / outFrame;
+    if (frames > kChunkFrames) frames = kChunkFrames;
+    void *in = scratchFor(frames > 0 ? frames : 1);  // a frame in the player's format fits in one float
+    if (in == nullptr) {
+        buffer->size = 0;  // nothing this time: AudioTrack asks again
+        return;
+    }
+    TrackBuffer app = {frames, frames * inFrame, in};
+    callback(event, user, &app);
+    if (app.size > frames * inFrame) {
+        buffer->size = SIZE_MAX;
+        return;
+    }
+    size_t done = app.size / inFrame;
+    convert(kind, in, done, static_cast<float *>(buffer->raw));
+    buffer->size = done * outFrame + app.size % inFrame;
+}
+
+CallbackFn callbackFor(Kind kind) {
+    switch (kind) {
+        case kStereo16: return convertingCallback<kStereo16>;
+        case kMono16Stereo: return convertingCallback<kMono16Stereo>;
+        case kMonoFloatStereo: return convertingCallback<kMonoFloatStereo>;
+        case kMono16Center: return convertingCallback<kMono16Center>;
+        case kMonoFloatCenter: return convertingCallback<kMonoFloatCenter>;
+        default: return nullptr;
+    }
+}
+
+void *hookedConstruct(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
+                      size_t frameCount, uint32_t flags, CallbackFn cbf, void *user, int32_t notificationFrames,
+                      int sessionId, int transferType, const void *offloadInfo, uint32_t uid, int pid,
+                      const audio_attributes_t *attributes, bool doNotReconnect, float maxRequiredSpeed,
+                      int selectedDeviceId) {
+    Kind kind = slesQualifies(streamType, sampleRate, format, channelMask, flags, cbf, transferType, attributes);
+    bool pending = kind != kNone &&
+                   pthread_setspecific(slesKey, reinterpret_cast<void *>(static_cast<uintptr_t>(kind))) == 0;
+    void *track = origConstruct(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
+                                notificationFrames, sessionId, transferType, offloadInfo, uid, pid, attributes,
+                                doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+    if (pending) pthread_setspecific(slesKey, nullptr);  // in case the constructor didn't call set() through the hook
+    return track;
+}
+
+// set() as libaudioclient's constructors call it: opens the track libwilhelm's constructor call is making as float.
+// Every other call passes through.
+int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
+                    size_t frameCount, uint32_t flags, void *cbf, void *user, int32_t notificationFrames,
+                    void *const *sharedBuffer, bool threadCanCallJava, int sessionId, int transferType,
+                    const void *offloadInfo, uint32_t uid, int pid, const audio_attributes_t *attributes,
+                    bool doNotReconnect, float maxRequiredSpeed, int selectedDeviceId) {
+    auto kind = static_cast<Kind>(reinterpret_cast<uintptr_t>(pthread_getspecific(slesKey)));
+    if (kind != kNone) {
+        pthread_setspecific(slesKey, nullptr);
+        uint32_t mask = outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
+        // Opened as libwilhelm opens a player in performance mode none: output flags 0, and notificationFrames 0 in
+        // place of a negative count (sub-buffers per buffer, which set() takes only for a fast track). frameCount and
+        // a positive notificationFrames count frames, which stay the same.
+        int32_t notification = notificationFrames < 0 ? 0 : notificationFrames;
+        int status = origClientSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, 0,
+                                   reinterpret_cast<void *>(callbackFor(kind)), user, notification, sharedBuffer,
+                                   threadCanCallJava, sessionId, transferType, offloadInfo, uid, pid, attributes,
+                                   doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+        if (status == 0) {
+            LOGI("%s: OpenSL ES %u Hz %s for the hi-res path (asked for output flags 0x%x)", processName, sampleRate,
+                 describe(kind), flags);
+            return status;
+        }
+        LOGW("%s: opening an OpenSL ES %u Hz float track failed (%d), opening it as the app asked", processName,
+             sampleRate, status);
+    }
+    return origClientSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
+                         notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
+                         uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+}
+
 uint32_t hookedDevicesForStream(int stream) { return origDevicesForStream ? origDevicesForStream(stream) : 0; }
 
 void *nativeTrack(JNIEnv *env, jobject thiz) {
@@ -410,15 +566,32 @@ public:
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
         if (skip_) return;
-        dev_t dev;
-        ino_t inode;
-        if (!findLibrary("/libandroid_runtime.so", &dev, &inode)) {
-            LOGW("%s: libandroid_runtime.so not mapped, not hooking", processName);
-            return;
-        }
         if (pthread_key_create(&scratchKey, freeScratch) != 0) {
             LOGW("%s: no thread key for conversion buffers, not hooking", processName);
             return;
+        }
+        bool java = registerJavaHooks();
+        bool sles = registerOpenSlHooks();
+        if (!java && !sles) return;
+        bool committed = api_->pltHookCommit();
+        if (java && (!committed || origSet == nullptr || origWrite == nullptr))
+            LOGW("%s: AudioTrack PLT hooks failed (set %p, write %p)", processName, origSet, origWrite);
+        if (java && origDevicesForStream == nullptr)
+            LOGW("%s: AudioSystem::getDevicesForStream not found, mono goes left and right", processName);
+        if (sles && (!committed || origConstruct == nullptr || origClientSet == nullptr))
+            LOGW("%s: OpenSL ES PLT hooks failed (constructor %p, set %p)", processName, origConstruct,
+                 origClientSet);
+    }
+
+private:
+    // Java's AudioTrack: JNI release and finalize, then set(), write() and getDevicesForStream through
+    // libandroid_runtime's PLT.
+    bool registerJavaHooks() {
+        dev_t dev;
+        ino_t inode;
+        if (!findLibrary("/libandroid_runtime.so", &dev, &inode)) {
+            LOGW("%s: libandroid_runtime.so not mapped, not hooking AudioTrack", processName);
+            return false;
         }
         // Release and finalize first: without them a converted track could never be forgotten.
         JNINativeMethod methods[] = {
@@ -429,8 +602,8 @@ public:
         origRelease = reinterpret_cast<JniVoidFn>(methods[0].fnPtr);
         origFinalize = reinterpret_cast<JniVoidFn>(methods[1].fnPtr);
         if (origRelease == nullptr || origFinalize == nullptr) {
-            LOGW("%s: AudioTrack JNI methods not found, not hooking", processName);
-            return;  // whichever was hooked passes through to the original
+            LOGW("%s: AudioTrack JNI methods not found, not hooking AudioTrack", processName);
+            return false;  // whichever was hooked passes through to the original
         }
         api_->pltHookRegister(dev, inode, kSetSymbol, reinterpret_cast<void *>(hookedSet),
                               reinterpret_cast<void **>(&origSet));
@@ -439,13 +612,29 @@ public:
         // Only to learn where AudioSystem::getDevicesForStream is: the hook passes every call through.
         api_->pltHookRegister(dev, inode, kDevicesSymbol, reinterpret_cast<void *>(hookedDevicesForStream),
                               reinterpret_cast<void **>(&origDevicesForStream));
-        if (!api_->pltHookCommit() || origSet == nullptr || origWrite == nullptr)
-            LOGW("%s: AudioTrack PLT hooks failed (set %p, write %p)", processName, origSet, origWrite);
-        if (origDevicesForStream == nullptr)
-            LOGW("%s: AudioSystem::getDevicesForStream not found, mono goes left and right", processName);
+        return true;
     }
 
-private:
+    // OpenSL ES: the constructor through libwilhelm's PLT, and the set() call it makes through libaudioclient's.
+    bool registerOpenSlHooks() {
+        dev_t slesDev, clientDev;
+        ino_t slesInode, clientInode;
+        if (!findLibrary("/libwilhelm.so", &slesDev, &slesInode) ||
+            !findLibrary("/libaudioclient.so", &clientDev, &clientInode)) {
+            LOGW("%s: libwilhelm.so or libaudioclient.so not mapped, not hooking OpenSL ES", processName);
+            return false;
+        }
+        if (pthread_key_create(&slesKey, nullptr) != 0) {
+            LOGW("%s: no thread key for OpenSL ES tracks, not hooking OpenSL ES", processName);
+            return false;
+        }
+        api_->pltHookRegister(clientDev, clientInode, kSetSymbol, reinterpret_cast<void *>(hookedClientSet),
+                              reinterpret_cast<void **>(&origClientSet));
+        api_->pltHookRegister(slesDev, slesInode, kConstructSymbol, reinterpret_cast<void *>(hookedConstruct),
+                              reinterpret_cast<void **>(&origConstruct));
+        return true;
+    }
+
     zygisk::Api *api_ = nullptr;
     JNIEnv *env_ = nullptr;
     bool skip_ = false;
