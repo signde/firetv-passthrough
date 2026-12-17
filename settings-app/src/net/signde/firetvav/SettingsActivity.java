@@ -21,7 +21,7 @@ public final class SettingsActivity extends Activity {
         "overlay"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Native-rate PCM over HDMI", "Mono movie tracks", "Release when paused",
+        "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
         "Developer Tools audio overlay", "Picture filters", "Restore picture defaults"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
@@ -75,7 +75,7 @@ public final class SettingsActivity extends Activity {
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 92 : filterRow(i) || pcmOption(i) ? 72 : 76));
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : filterRow(i) || pcmOption(i) ? 72 : 76));
             box.topMargin = dp(pcmOption(i) ? 4 : 8);
             if (pcmOption(i)) box.leftMargin = dp(40);
             page.addView(row, box);
@@ -166,8 +166,9 @@ public final class SettingsActivity extends Activity {
         details[HANDOFF].setText(handoff.equals("outdated") ? "Update the companion module to use this" :
             !available[HANDOFF] ? "Needs the Zygisk companion module" :
             !pcm.equals("1") || !companion.equals("enabled") ? "Takes effect when native-rate PCM and the companion are enabled" :
-            "Needed for apps like Wholphin Music, Spotify, VLC or VRT MAX. They hold native-rate output after you leave.\n" +
-            "This forces them to release it for other apps. They resume within ¼ second of the pause. Reboot after changing.");
+            "Apps like Wholphin Music, Spotify, VLC or VRT MAX hold native-rate output even after you leave them.\n" +
+            "Forces a release only if another app wants it. If forced, they resume within ¼ second of the pause.\n" +
+            "Reboot after changing.");
         String overlay = s[2+OVERLAY*2];
         details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
             overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :

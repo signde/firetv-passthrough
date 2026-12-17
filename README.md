@@ -234,13 +234,15 @@ This was checked on a Cube 3 in December 2026, and app updates can change it. To
 the output yourself, force-stop the paused player. A change of picture mode or an HDMI
 reconnect, such as turning on the receiver, frees it too.
 
-The companion can have the paused app give the output up instead. This is off by
-default, because the paused app then skips up to about a quarter of a second when it
-resumes: the audio it had already buffered is lost. To change it, open **Fire TV AV →
-Release when paused**, then reboot. The app shows this setting while native-rate PCM is
-on.
+The companion can have the paused app give the output up, but only when another app
+needs it. Until then the paused app keeps it and resumes exactly where it was. This is
+off by default, because an app that gave the output up skips up to about a quarter of a
+second when it resumes: the audio it had already buffered is lost. To change it, open
+**Fire TV AV → Release when needed**, then reboot. The app shows this setting while
+native-rate PCM is on.
 
-It's highly recommended to enable this switch if you use Wholphin Music, Spotify, VLC or VRT MAX.
+It's off by default, but strongly recommended to turn on if you use Wholphin Music, Spotify,
+VLC or VRT MAX. Otherwise they can keep the next app from playing at its native rate.
 
 You can also run one of these commands and reboot.
 
