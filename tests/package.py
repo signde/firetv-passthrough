@@ -75,11 +75,12 @@ assert b'net.signde.firetvav/.SettingsActivity' in files['action.sh']
 assert b'pkg=net.signde.firetvav\n' in files['scripts/settings-watch.sh']
 assert b'/system/app/FireTVAV/FireTVAV.apk' in files['scripts/settings-watch.sh']
 assert b'content://net.signde.firetvav.bridge' in files['scripts/settings-event.sh']
-# Fire TV AV switches native-rate PCM in this module's config and the mono setting in the companion's.
+# Fire TV AV switches native-rate PCM in this module's config and the mono and hi-res output settings in the companion's.
 bridge = files['scripts/settings-event.sh']
-assert b'pcm[01]|mono[01]' in bridge
+assert b'pcm[01]|mono[01]|handoff[01]' in bridge
 assert b's/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh"' in bridge
 assert b's/^MONO_MOVIE_CENTER=.*/MONO_MOVIE_CENTER=${command#mono}/" "$companion/config.sh"' in bridge
+assert b's/^HIRES_HANDOFF=.*/HIRES_HANDOFF=${command#handoff}/" "$companion/config.sh"' in bridge
 assert b'companion=${MODDIR%/*}/firetv_native_pcm' in bridge
 assert b'getevent' not in files['action.sh']
 assert b'HIDE_REMOTE_PROMPT=0' in files['config.sh']
@@ -140,7 +141,8 @@ with zipfile.ZipFile(companion) as archive:
 assert b'id=firetv_native_pcm\n' in extra['module.prop']
 version = re.compile(rb'^version=.*$', re.M)
 assert version.search(extra['module.prop']).group() == version.search(files['module.prop']).group()
-assert b'\nMONO_MOVIE_CENTER=0\n' in extra['config.sh'] and b'MONO_MOVIE_CENTER' in extra['customize.sh']
+for name in (b'MONO_MOVIE_CENTER', b'HIRES_HANDOFF'):
+    assert b'\n' + name + b'=0\n' in extra['config.sh'] and name in extra['customize.sh'], name
 assert b'gazelle' in extra['customize.sh'] and b'ENABLE_NATIVE_RATE_PCM=1' in extra['post-fs-data.sh']
 assert not any(name.startswith('system/') for name in extra)
 payload = dict((name, digest) for digest, name in
@@ -151,4 +153,4 @@ built = dict(reversed(line.split()) for line in extra['src/pcm-float/build.sha25
 assert built.pop('bin/libfiretvav_pcmfloat.so') == hashlib.sha256(extra['zygisk/armeabi-v7a.so']).hexdigest()
 for name, digest in built.items():
     assert hashlib.sha256(extra[name]).hexdigest() == digest, name
-print('PASS: Zygisk companion carries the pinned library, defaults to left and right, needs Native-rate PCM on')
+print('PASS: Zygisk companion carries the pinned library, defaults to left and right and no handoff, needs Native-rate PCM on')

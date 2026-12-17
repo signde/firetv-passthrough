@@ -27,16 +27,34 @@
 // track's. libwilhelm still sees the track it asked for. AAudio is left alone: its legacy path reads the format and
 // channel count back from its AudioTrack and reports them to the app, and its default format, float, takes the
 // hi-res path already.
+//
+// Fire OS opens one hi-res output at a time, and a paused track keeps it: other apps' tracks then go through the
+// mixer. With HIRES_HANDOFF=1 in config.sh (off by default), a paused app gives the output up when another app wants
+// it. An app about to open a track for the hi-res output asks through a page of memory all apps share, which the
+// module's Zygisk companion process hands out. An app whose Java or OpenSL ES hi-res tracks are all paused, or opened
+// and never used, then has Android rebuild them (setOutputDevice() marks a track invalid, and the next call that needs
+// it opens it again, as after an HDMI change) while the hook on Fire OS's hi-res check answers no, which puts them on
+// the mixer. Playing such a track has it rebuilt on the hi-res output. A rebuilt track loses what it had buffered but
+// not played. Without the companion process, or if a call this needs is missing, a paused track keeps the output and
+// everything else works the same. With the setting off, none of this is hooked and the companion process isn't asked.
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/system_properties.h>
 #include <sys/sysmacros.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -65,6 +83,7 @@ constexpr uint32_t kContentUnknown = 0, kContentMusic = 2, kContentMovie = 3;
 constexpr uint32_t kAttrFlagHwAvSync = 0x10, kAttrFlagLowLatency = 0x100;
 constexpr int kTransferDefault = 0, kTransferCallback = 1, kTransferSync = 3;  // AudioTrack::transfer_type
 constexpr int kEventMoreData = 0;                                             // AudioTrack::EVENT_MORE_DATA
+constexpr ssize_t kWouldBlock = -11;  // what AudioTrack::write returns when a non-blocking write finds no room
 // The output flags an OpenSL ES performance mode asks for: fast, deep buffer, raw.
 constexpr uint32_t kPerformanceFlags = 0x4 | 0x8 | 0x100;
 
@@ -85,6 +104,9 @@ using SetFn = int (*)(void *self, int streamType, uint32_t sampleRate, uint32_t 
 using WriteFn = ssize_t (*)(void *self, const void *buffer, size_t userSize, bool blocking);
 using DevicesForStreamFn = uint32_t (*)(int stream);
 using JniVoidFn = void (*)(JNIEnv *, jobject);
+using StartFn = int (*)(void *self);
+using VoidFn = void (*)(void *self);
+using CheckFn = bool (*)(void *self, int uid, int kind);
 // AudioTrack's callback, and the AudioTrack::Buffer that EVENT_MORE_DATA passes it on Android 9.
 using CallbackFn = void (*)(int event, void *user, void *info);
 struct TrackBuffer {
@@ -108,18 +130,31 @@ constexpr const char *kDevicesSymbol = "_ZN7android11AudioSystem19getDevicesForS
 constexpr const char *kConstructSymbol =
     "_ZN7android10AudioTrackC1E19audio_stream_type_tj14audio_format_tjj20audio_output_flags_tPFviPvS4_ES4_i15audio_"
     "session_tNS0_13transfer_typeEPK20audio_offload_info_tjiPK18audio_attributes_tbfi";
+constexpr const char *kStartSymbol = "_ZN7android10AudioTrack5startEv";
+constexpr const char *kStopSymbol = "_ZN7android10AudioTrack4stopEv";
+constexpr const char *kFlushSymbol = "_ZN7android10AudioTrack5flushEv";
+// android::AppPermissionsManager::checkAndAllowAudioTrackCreation(int, PermissionQueryKind): Fire OS's check whether a
+// track may use the hi-res output, made by libaudioclient each time it opens or rebuilds one.
+constexpr const char *kCheckSymbol =
+    "_ZN7android21AppPermissionsManager31checkAndAllowAudioTrackCreationEiNS_19PermissionQueryKindE";
 constexpr const char *kMonoCenterOn = "MONO_MOVIE_CENTER=1";
+constexpr const char *kHandoffOn = "HIRES_HANDOFF=1";
 
 SetFn origSet = nullptr;
 WriteFn origWrite = nullptr;
 DevicesForStreamFn origDevicesForStream = nullptr;
 SetFn origClientSet = nullptr;  // set() as libaudioclient's own constructors call it
 ConstructFn origConstruct = nullptr;
+StartFn origStart = nullptr;  // AudioTrack::start, stop and flush, the same for Java's and libwilhelm's calls
+VoidFn origStop = nullptr;
+VoidFn origFlush = nullptr;
+CheckFn origCheck = nullptr;
 JniVoidFn origRelease = nullptr;
 JniVoidFn origFinalize = nullptr;
 jfieldID nativeTrackField = nullptr;
 char processName[128] = "?";
 bool monoCenter = false;  // MONO_MOVIE_CENTER, read when the app starts
+bool handoff = false;     // HIRES_HANDOFF, the same
 
 // How a converted track's writes are turned into the float track that was opened.
 enum Kind : uint8_t {
@@ -182,7 +217,7 @@ bool isLine(const char *line, size_t lineLength, const char *key) {
 }
 
 // Reads config.sh in the module folder: mono movie tracks go to the center channel only when it has the line
-// MONO_MOVIE_CENTER=1.
+// MONO_MOVIE_CENTER=1, and a paused app gives up the hi-res output only when it has the line HIRES_HANDOFF=1.
 void readConfig(int moduleDir) {
     int fd = openat(moduleDir, "config.sh", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
@@ -195,6 +230,7 @@ void readConfig(int moduleDir) {
         const char *end = strchr(line, '\n');
         size_t lineLength = end ? static_cast<size_t>(end - line) : strlen(line);
         if (isLine(line, lineLength, kMonoCenterOn)) monoCenter = true;
+        if (isLine(line, lineLength, kHandoffOn)) handoff = true;
         if (end == nullptr) break;
         line = end + 1;
     }
@@ -234,6 +270,444 @@ Kind formatKind(uint32_t sampleRate, uint32_t format, uint32_t channelMask, bool
     return center ? kMonoFloatCenter : kMonoFloatStereo;
 }
 
+// ---- With HIRES_HANDOFF=1, a paused app gives up the hi-res output when another app wants it ----
+
+// The page all apps share. Any app could write to it, so it carries only a request to give the output up: an app
+// answers one only for tracks it has paused, and nothing waits on it without a time limit.
+struct Shared {
+    std::atomic<uint32_t> requests;   // counts requests for the output; watchers wait on it
+    std::atomic<uint32_t> requester;  // the last request's process id
+    std::atomic<uint32_t> answers;    // counts watchers done with a request; requesters wait on it
+};
+constexpr size_t kSharedSize = 4096;
+constexpr int64_t kAnswerMs = 250;  // the longest an app waits for the others before it opens a track
+constexpr int64_t kCloseMs = 150;   // the longest a watcher waits for the output it gave up to close
+constexpr int64_t kDrainMs = 5000;  // a stopped track still plays what it has buffered: not given up before this
+constexpr int64_t kOpenMs = 5000;   // a new track usually plays in a moment: not given up before this
+
+Shared *shared = nullptr;
+bool canGiveUp = false;  // the page, the hooks and the calls below are all there
+
+// Exported functions of libaudioclient and libutils. AudioTrack's RefBase is at its start on Android 9.
+struct TrackCalls {
+    bool (*stopped)(const void *track);
+    int (*getOutput)(const void *track);
+    int (*getOutputDevice)(void *track);
+    int (*setOutputDevice)(void *track, int device);
+    int (*getPosition)(void *track, uint32_t *position);
+    int (*getStreamOutput)(int stream);  // AudioSystem::getOutput: the mixer a stream's sound goes to now
+    int (*getSamplingRate)(int output, uint32_t *sampleRate);
+    void *(*createWeak)(const void *refBase, const void *id);  // returns a RefBase::weakref_type
+    bool (*attemptIncStrong)(void *weak, const void *id);
+    void (*decWeak)(void *weak, const void *id);
+    void (*decStrong)(const void *refBase, const void *id);
+} calls = {};
+
+template <typename Fn>
+bool findCall(void *library, const char *symbol, Fn *call) {
+    *call = library != nullptr ? reinterpret_cast<Fn>(dlsym(library, symbol)) : nullptr;
+    if (*call == nullptr) LOGW("%s: %s not found", processName, symbol);
+    return *call != nullptr;
+}
+
+bool findTrackCalls() {
+    void *client = dlopen("libaudioclient.so", RTLD_NOW | RTLD_NOLOAD);
+    void *utils = dlopen("libutils.so", RTLD_NOW | RTLD_NOLOAD);
+    return findCall(client, "_ZNK7android10AudioTrack7stoppedEv", &calls.stopped) &&
+           findCall(client, "_ZNK7android10AudioTrack9getOutputEv", &calls.getOutput) &&
+           findCall(client, "_ZN7android10AudioTrack15getOutputDeviceEv", &calls.getOutputDevice) &&
+           findCall(client, "_ZN7android10AudioTrack15setOutputDeviceEi", &calls.setOutputDevice) &&
+           findCall(client, "_ZN7android10AudioTrack11getPositionEPj", &calls.getPosition) &&
+           findCall(client, "_ZN7android11AudioSystem9getOutputE19audio_stream_type_t", &calls.getStreamOutput) &&
+           findCall(client, "_ZN7android11AudioSystem15getSamplingRateEiPj", &calls.getSamplingRate) &&
+           findCall(utils, "_ZNK7android7RefBase10createWeakEPKv", &calls.createWeak) &&
+           findCall(utils, "_ZN7android7RefBase12weakref_type16attemptIncStrongEPKv", &calls.attemptIncStrong) &&
+           findCall(utils, "_ZN7android7RefBase12weakref_type7decWeakEPKv", &calls.decWeak) &&
+           findCall(utils, "_ZNK7android7RefBase9decStrongEPKv", &calls.decStrong);
+}
+
+int64_t nowMs() {
+    timespec t = {};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<int64_t>(t.tv_sec) * 1000 + t.tv_nsec / 1000000;
+}
+
+// Waits while *word is `value`, at most ms milliseconds (-1: no limit). The page is shared, so these aren't private.
+void futexWait(std::atomic<uint32_t> *word, uint32_t value, int64_t ms) {
+    timespec limit = {};
+    if (ms > 0) limit = {static_cast<time_t>(ms / 1000), static_cast<long>(ms % 1000) * 1000000};
+    syscall(SYS_futex, reinterpret_cast<uint32_t *>(word), FUTEX_WAIT, value, ms < 0 ? nullptr : &limit, nullptr, 0);
+}
+int futexWakeAll(std::atomic<uint32_t> *word) {
+    return static_cast<int>(
+        syscall(SYS_futex, reinterpret_cast<uint32_t *>(word), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0));
+}
+
+// The companion's side, as root in the module's own process: sends each app the same page.
+void shareWithApp(int client) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static int page = -1;
+    pthread_mutex_lock(&lock);
+    if (page < 0) {
+        int fd = static_cast<int>(syscall(SYS_memfd_create, "firetvav-pcm", 1U /* MFD_CLOEXEC */));
+        if (fd >= 0 && ftruncate(fd, kSharedSize) != 0) {
+            close(fd);
+            fd = -1;
+        }
+        page = fd;
+    }
+    int fd = page;
+    pthread_mutex_unlock(&lock);
+    if (fd < 0) return;  // the app sees the socket close
+    char byte = 0;
+    iovec data = {&byte, 1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+    msghdr message = {};
+    message.msg_iov = &data;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    sendmsg(client, &message, MSG_NOSIGNAL);
+}
+
+// The app's side, before it loses root: maps the page, or returns null.
+Shared *receiveShared(int companion) {
+    timeval limit = {1, 0};
+    setsockopt(companion, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+    char byte;
+    iovec data = {&byte, 1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+    msghdr message = {};
+    message.msg_iov = &data;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    if (recvmsg(companion, &message, MSG_CMSG_CLOEXEC) <= 0) return nullptr;
+    cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header == nullptr || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+        header->cmsg_len != CMSG_LEN(sizeof(int)))
+        return nullptr;
+    int fd;
+    memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+    void *page = mmap(nullptr, kSharedSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    return page != MAP_FAILED ? static_cast<Shared *>(page) : nullptr;
+}
+
+// Whether Fire OS plays a PCM track in this layout on the hi-res output: float, 24- or 32-bit stereo, stereo above
+// 48 kHz, and 5.1 or 7.1.
+bool hiResLayout(uint32_t sampleRate, uint32_t format, uint32_t channelMask) {
+    if (format < kFormatPcm16 || format > 0x6) return false;  // PCM: 16, 8 and 32-bit, 8.24, float, 24-bit packed
+    int channels = __builtin_popcount(channelMask);
+    if (channels == 2) return sampleRate > 48000 || format >= 0x3;
+    return channels == 6 || channels == 8;
+}
+
+// This app's stereo hi-res tracks from Java and libwilhelm. 5.1 and 7.1 aren't kept: Fire OS plays them on the hi-res
+// output whatever its check answers, so they can't be moved off it.
+enum Call : uint8_t {
+    kNeverStarted,
+    kStarting,  // inside start()
+    kStarted,   // playing, or paused when AudioTrack::stopped() says so
+    kStopped,   // stopped, or flushed while paused
+};
+struct Holder {
+    void *track;  // null: a free slot
+    void *weak;   // a weak reference, so that a track the app has released is never touched
+    uint32_t sampleRate;
+    Call lastCall;
+    bool gaveUp;        // moved to the mixer
+    bool empty;         // has taken no audio since it was opened, stopped or flushed, and not started since
+    bool triedBack;     // tried to go back since it became empty or gave the output up
+    int writing;        // writes in progress that began in this round while it was empty
+    uint64_t round;     // a new one each time it is opened or started: a write from an earlier round doesn't count
+    int64_t stoppedAt;  // when it was opened, stopped or flushed
+};
+constexpr int kHolders = 64;
+Holder holders[kHolders] = {};
+pthread_mutex_t holderLock = PTHREAD_MUTEX_INITIALIZER;
+std::atomic<int> givenUp{0};      // holders with gaveUp set, and with empty set: write() looks for its track only when
+std::atomic<int> emptyTracks{0};  // there are any
+uint64_t rounds = 0;
+bool watching = false;
+std::atomic<bool> denying{false};  // Fire OS's hi-res check answers no while this app moves its tracks to the mixer
+const char kRefId = 0;             // the id of this library's references
+
+// These take the lock as held.
+Holder *holderOf(void *track) {
+    for (auto &holder : holders)
+        if (holder.track == track) return &holder;
+    return nullptr;
+}
+void setGaveUp(Holder *holder, bool gaveUp) {
+    if (holder->gaveUp != gaveUp) givenUp.fetch_add(gaveUp ? 1 : -1, std::memory_order_acq_rel);
+    holder->gaveUp = gaveUp;
+}
+void setEmpty(Holder *holder, bool empty) {
+    if (holder->empty != empty) emptyTracks.fetch_add(empty ? 1 : -1, std::memory_order_acq_rel);
+    holder->empty = empty;
+}
+// Whether the track holds audio the app wrote to play from its next start(), or is being written to. Only start() or a
+// flush ends that: a rebuild before then would lose the audio, and the app wouldn't know.
+bool hasWaitingAudio(const Holder *holder) {
+    return (holder->lastCall == kNeverStarted || holder->lastCall == kStopped) &&
+           (!holder->empty || holder->writing > 0);
+}
+void noteStart(Holder *holder, Call call) {
+    holder->lastCall = call;
+    setEmpty(holder, false);
+    holder->writing = 0;
+    holder->round = ++rounds;
+}
+void clearHolder(Holder *holder) {
+    setGaveUp(holder, false);
+    setEmpty(holder, false);
+    calls.decWeak(holder->weak, &kRefId);
+    *holder = {};
+}
+
+void dropHolder(void *track) {
+    if (!canGiveUp || track == nullptr) return;
+    pthread_mutex_lock(&holderLock);
+    if (Holder *holder = holderOf(track)) clearHolder(holder);
+    pthread_mutex_unlock(&holderLock);
+}
+
+bool hookedCheck(void *self, int uid, int kind) {
+    bool allowed = origCheck(self, uid, kind);
+    return allowed && !denying.load(std::memory_order_acquire);
+}
+
+// Has Android open the track again. Both setOutputDevice() calls are needed: one marks the track invalid only when the
+// device changes. -1 and -2 are no device's id, and Android ignores an id it doesn't know.
+void rebuild(void *track) {
+    int device = calls.getOutputDevice(track);
+    calls.setOutputDevice(track, device == -1 ? -2 : -1);
+    calls.setOutputDevice(track, device);
+    uint32_t position;
+    calls.getPosition(track, &position);
+}
+
+// Whether the track plays through the hi-res output: one at the track's own rate that isn't the mixer. The mixer runs
+// at 48 kHz, so for a 48 kHz track the rate alone doesn't tell. Android is asked for the mixer each time: it opens
+// another one after an HDMI change. False if it can't tell.
+bool onHiRes(void *track, uint32_t sampleRate) {
+    int output = calls.getOutput(track);
+    uint32_t outputRate = 0;
+    if (calls.getSamplingRate(output, &outputRate) != 0 || outputRate != sampleRate) return false;
+    int mixer = calls.getStreamOutput(kStreamMusic);
+    return mixer != 0 && output != mixer;
+}
+
+// Moves this app's tracks to the mixer if none of them is playing, and waits for their outputs to close.
+void giveUpHiRes() {
+    void *kept[kHolders] = {};  // the tracks, each with a strong reference while it is used
+    int outputs[kHolders];
+    int count = 0;
+    bool playing = false;
+    int64_t start = nowMs();
+    pthread_mutex_lock(&holderLock);
+    for (int i = 0; i < kHolders; i++) {
+        Holder *holder = &holders[i];
+        if (holder->track == nullptr) continue;
+        if (holder->lastCall == kStarting) {  // start() may have it locked, waiting for other apps
+            playing = true;
+            continue;
+        }
+        // A new track is perhaps still in its constructor, without a reference.
+        if (holder->lastCall == kNeverStarted && start - holder->stoppedAt < kOpenMs) continue;
+        if (!calls.attemptIncStrong(holder->weak, &kRefId)) {
+            clearHolder(holder);
+            continue;
+        }
+        kept[i] = holder->track;
+        if (!calls.stopped(holder->track) || (holder->lastCall == kStopped && start - holder->stoppedAt < kDrainMs))
+            playing = true;
+    }
+    for (int i = 0; i < kHolders && !playing; i++) {
+        Holder *holder = &holders[i];
+        if (kept[i] == nullptr || holder->gaveUp || hasWaitingAudio(holder)) continue;
+        // Only a track that has the hi-res output. One for a device the app chose could be on that device's mixer.
+        if (calls.getOutputDevice(holder->track) != 0 || !onHiRes(holder->track, holder->sampleRate)) continue;
+        int output = calls.getOutput(holder->track);
+        denying.store(true, std::memory_order_release);
+        rebuild(holder->track);
+        denying.store(false, std::memory_order_release);
+        if (calls.getOutput(holder->track) == output) {
+            LOGW("%s: a paused %u Hz track stayed on its output", processName, holder->sampleRate);
+            continue;
+        }
+        setGaveUp(holder, true);
+        holder->triedBack = false;
+        outputs[count++] = output;
+        LOGI("%s: %s %u Hz track gave up the hi-res output for another app", processName,
+             holder->lastCall == kNeverStarted ? "unplayed" : "paused", holder->sampleRate);
+    }
+    pthread_mutex_unlock(&holderLock);
+    for (void *track : kept)  // the last reference deletes the track: not under the lock
+        if (track != nullptr) calls.decStrong(track, &kRefId);
+    // An output closes once Android has dropped the old track. From then on it has no rate.
+    for (int i = 0; i < count; i++) {
+        uint32_t rate;
+        while (calls.getSamplingRate(outputs[i], &rate) == 0 && nowMs() - start < kCloseMs) usleep(5000);
+    }
+}
+
+// The thread that answers other apps' requests, started with the app's first hi-res track.
+void *watchRequests(void *) {
+    uint32_t seen = shared->requests.load(std::memory_order_acquire);
+    for (;;) {
+        futexWait(&shared->requests, seen, -1);
+        uint32_t requests = shared->requests.load(std::memory_order_acquire);
+        if (requests == seen) continue;
+        seen = requests;
+        if (shared->requester.load(std::memory_order_acquire) != static_cast<uint32_t>(getpid())) giveUpHiRes();
+        shared->answers.fetch_add(1, std::memory_order_acq_rel);
+        futexWakeAll(&shared->answers);
+    }
+    return nullptr;
+}
+
+// Asks other apps for the hi-res output, and waits until each app that watches has answered.
+void askForHiRes() {
+    if (!canGiveUp) return;
+    uint32_t before = shared->answers.load(std::memory_order_acquire);
+    shared->requester.store(static_cast<uint32_t>(getpid()), std::memory_order_release);
+    shared->requests.fetch_add(1, std::memory_order_acq_rel);
+    int watchers = futexWakeAll(&shared->requests);
+    int64_t end = nowMs() + kAnswerMs;
+    for (;;) {
+        uint32_t answers = shared->answers.load(std::memory_order_acquire);
+        int64_t left = end - nowMs();
+        if (static_cast<int>(answers - before) >= watchers || left <= 0) return;
+        futexWait(&shared->answers, answers, left);
+    }
+}
+
+void addHolder(void *track, uint32_t sampleRate, uint32_t channelMask) {
+    if (!canGiveUp || channelMask != kChannelOutStereo) return;
+    pthread_mutex_lock(&holderLock);
+    Holder *slot = holderOf(track);
+    if (slot != nullptr) clearHolder(slot);
+    slot = holderOf(nullptr);
+    if (slot != nullptr) {
+        *slot = {track, calls.createWeak(track, &kRefId), sampleRate, kNeverStarted, false, false, false, 0, ++rounds,
+                 nowMs()};
+        setEmpty(slot, true);
+        pthread_t thread;
+        if (!watching && pthread_create(&thread, nullptr, watchRequests, nullptr) == 0) {
+            pthread_setname_np(thread, "FireTVAV-pcm");
+            pthread_detach(thread);
+            watching = true;
+        }
+    }
+    pthread_mutex_unlock(&holderLock);
+}
+
+// Opens a track that gave up the hi-res output on it again. If another app is playing there it stays on the mixer, and
+// tries again the next time it is played.
+void takeBackHiRes(void *track, uint32_t sampleRate) {
+    askForHiRes();
+    rebuild(track);
+    bool back = onHiRes(track, sampleRate);
+    pthread_mutex_lock(&holderLock);
+    if (Holder *holder = holderOf(track)) setGaveUp(holder, !back);
+    pthread_mutex_unlock(&holderLock);
+    LOGI("%s: %u Hz track played again, %s", processName, sampleRate,
+         back ? "back on the hi-res output" : "still on the mixer");
+}
+
+bool canTakeBack() { return hiResEnabled() && musicOnHdmi(); }
+
+int hookedStart(void *self) {
+    uint32_t takeBack = 0;
+    bool held = false;
+    if (canGiveUp) {
+        pthread_mutex_lock(&holderLock);
+        if (Holder *holder = holderOf(self)) {
+            held = true;
+            if (holder->gaveUp && !hasWaitingAudio(holder)) takeBack = holder->sampleRate;
+            noteStart(holder, kStarting);
+        }
+        pthread_mutex_unlock(&holderLock);
+    }
+    if (takeBack != 0 && canTakeBack()) takeBackHiRes(self, takeBack);
+    int status = origStart(self);
+    if (held) {
+        pthread_mutex_lock(&holderLock);
+        if (Holder *holder = holderOf(self)) noteStart(holder, kStarted);  // whatever was called meanwhile
+        pthread_mutex_unlock(&holderLock);
+    }
+    return status;
+}
+
+// Notes a stop, or with ifStopped a flush: that does nothing to a playing track.
+void noteStopped(void *track, bool ifStopped) {
+    if (!canGiveUp) return;
+    pthread_mutex_lock(&holderLock);
+    Holder *holder = holderOf(track);
+    if (holder != nullptr && (!ifStopped || calls.stopped(track))) {
+        // A flush empties the buffer, and a stop lets it play out. A stop does nothing to a track that isn't started.
+        if (ifStopped || !hasWaitingAudio(holder)) {
+            setEmpty(holder, true);
+            holder->triedBack = false;
+        }
+        if (holder->lastCall != kNeverStarted) holder->lastCall = kStopped;
+        holder->stoppedAt = nowMs();
+    }
+    pthread_mutex_unlock(&holderLock);
+}
+void hookedStop(void *self) {
+    noteStopped(self, false);  // first, so that it isn't taken for paused while it plays out
+    origStop(self);
+}
+void hookedFlush(void *self) {
+    origFlush(self);
+    noteStopped(self, true);
+}
+
+// Before a write to a track that may have given up the hi-res output, or that is empty; returns false when the write is
+// to report a full buffer instead. What is written while the track is on the mixer is lost when it goes back, so a
+// paused track takes no non-blocking writes, as when its buffer is full (a player keeps that full while paused). With a
+// new track, and after a stop or a flush, an app writes first and plays then, so the track tries to go back before the
+// first such write. Whether or not that works, it then stays where it is until it has played or is flushed (see
+// hasWaitingAudio), unless it took nothing. For a write to an empty track, *round is what afterWrite() needs.
+bool beforeWrite(void *track, bool blocking, uint64_t *round) {
+    uint32_t takeBack = 0;
+    bool full = false;
+    pthread_mutex_lock(&holderLock);
+    Holder *holder = holderOf(track);
+    if (holder != nullptr && holder->empty) {
+        if (holder->gaveUp && !holder->triedBack) {
+            takeBack = holder->sampleRate;
+            holder->triedBack = true;
+        }
+        holder->writing++;
+        *round = holder->round;
+    } else if (holder != nullptr && holder->gaveUp && holder->lastCall == kStarted) {
+        full = !blocking && calls.stopped(track);
+    }
+    pthread_mutex_unlock(&holderLock);
+    if (takeBack != 0 && canTakeBack()) takeBackHiRes(track, takeBack);
+    return !full;
+}
+
+// After a write to a track that was empty. If the track took none of it, it is as empty as before.
+void afterWrite(void *track, uint64_t round, bool accepted) {
+    pthread_mutex_lock(&holderLock);
+    Holder *holder = holderOf(track);
+    if (holder != nullptr && holder->round == round) {
+        holder->writing--;
+        if (accepted) setEmpty(holder, false);
+    }
+    pthread_mutex_unlock(&holderLock);
+}
+
 Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
                void *const *sharedBuffer, int transferType, const audio_attributes_t *attributes) {
     if (flags != 0 || transferType != kTransferSync) return kNone;
@@ -261,30 +735,39 @@ int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, 
               const void *offloadInfo, uint32_t uid, int pid, const audio_attributes_t *attributes,
               bool doNotReconnect, float maxRequiredSpeed, int selectedDeviceId) {
     forget(self);
+    dropHolder(self);
     std::atomic<void *> *slot = nullptr;
     Kind kind = qualifies(sampleRate, format, channelMask, flags, sharedBuffer, transferType, attributes);
     if (kind != kNone) {
         slot = reserveSlot(self, kind);
         if (slot == nullptr) LOGW("%s: too many open tracks, leaving a track as it is", processName);
     }
+    uint32_t mask = slot == nullptr ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
+    bool hiRes = hiResLayout(sampleRate, slot == nullptr ? format : kFormatPcmFloat, mask) &&
+                 (flags & ~kPerformanceFlags) == 0 && mediaAttributes(attributes) && hiResEnabled();
+    bool canRebuild = transferType == kTransferSync && !doNotReconnect;
+    if (hiRes) askForHiRes();
     if (slot != nullptr) {
-        uint32_t mask = outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
         // frameCount and notificationFrames count frames, which stay the same.
         int status = origSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, flags, cbf, user,
                              notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
                              uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
         if (status == 0) {
             LOGI("%s: %u Hz %s for the hi-res path", processName, sampleRate, describe(kind));
+            if (hiRes && canRebuild) addHolder(self, sampleRate, mask);
             return status;
         }
         slot->store(nullptr, std::memory_order_release);
         LOGW("%s: opening a %u Hz float track failed (%d), opening it as the app asked", processName, sampleRate,
              status);
         // set() keeps no track when it fails (AudioTrack's mAudioTrack stays null), so it can run again.
+        hiRes = false;
     }
-    return origSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user, notificationFrames,
-                   sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo, uid, pid, attributes,
-                   doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+    int status = origSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
+                         notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
+                         uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+    if (status == 0 && hiRes && canRebuild) addHolder(self, sampleRate, mask);
+    return status;
 }
 
 // Each writing thread's conversion buffer, freed by the key's destructor when the thread exits.
@@ -350,7 +833,7 @@ void convert(Kind kind, const void *buffer, size_t frames, float *out) {
 
 // Returns the app's bytes written, as AudioTrack::write does: whole frames only, fewer than asked when a non-blocking
 // write fills the buffer or the track stops, and an error only when nothing was written.
-ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
+ssize_t convertAndWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
     Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
     if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
     size_t inFrame = inFrameBytes(kind);
@@ -373,10 +856,21 @@ ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocki
     return static_cast<ssize_t>(done * inFrame);
 }
 
+ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
+    uint64_t round = 0;
+    if (buffer != nullptr && static_cast<ssize_t>(userSize) > 0 &&
+        givenUp.load(std::memory_order_acquire) + emptyTracks.load(std::memory_order_acquire) > 0 &&
+        !beforeWrite(self, blocking, &round))
+        return kWouldBlock;
+    ssize_t written = convertAndWrite(self, buffer, userSize, blocking);
+    if (round != 0) afterWrite(self, round, written > 0);
+    return written;
+}
+
 // OpenSL ES. libwilhelm's callback, which the converting callbacks call: libwilhelm has one for all its players.
 std::atomic<CallbackFn> slesCallback{nullptr};
-// Each thread's conversion for the set() call that libwilhelm's constructor call is making: hookedConstruct sets it
-// and hookedClientSet takes it.
+// Each thread's note for the set() call that libwilhelm's constructor call is making, a Kind * with the track's
+// conversion or kNone: hookedConstruct leaves it and hookedClientSet takes it.
 pthread_key_t slesKey;
 
 // A buffer queue player's track to convert: media, by its attributes or, without them, the music stream (set() then
@@ -448,26 +942,33 @@ void *hookedConstruct(void *self, int streamType, uint32_t sampleRate, uint32_t 
                       const audio_attributes_t *attributes, bool doNotReconnect, float maxRequiredSpeed,
                       int selectedDeviceId) {
     Kind kind = slesQualifies(streamType, sampleRate, format, channelMask, flags, cbf, transferType, attributes);
-    bool pending = kind != kNone &&
-                   pthread_setspecific(slesKey, reinterpret_cast<void *>(static_cast<uintptr_t>(kind))) == 0;
+    bool noted = pthread_setspecific(slesKey, &kind) == 0;
     void *track = origConstruct(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
                                 notificationFrames, sessionId, transferType, offloadInfo, uid, pid, attributes,
                                 doNotReconnect, maxRequiredSpeed, selectedDeviceId);
-    if (pending) pthread_setspecific(slesKey, nullptr);  // in case the constructor didn't call set() through the hook
+    if (noted) pthread_setspecific(slesKey, nullptr);  // in case the constructor didn't call set() through the hook
     return track;
 }
 
 // set() as libaudioclient's constructors call it: opens the track libwilhelm's constructor call is making as float.
-// Every other call passes through.
+// Every other track opens as it was asked for.
 int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
                     size_t frameCount, uint32_t flags, void *cbf, void *user, int32_t notificationFrames,
                     void *const *sharedBuffer, bool threadCanCallJava, int sessionId, int transferType,
                     const void *offloadInfo, uint32_t uid, int pid, const audio_attributes_t *attributes,
                     bool doNotReconnect, float maxRequiredSpeed, int selectedDeviceId) {
-    auto kind = static_cast<Kind>(reinterpret_cast<uintptr_t>(pthread_getspecific(slesKey)));
+    dropHolder(self);
+    auto *note = static_cast<Kind *>(pthread_getspecific(slesKey));
+    if (note != nullptr) pthread_setspecific(slesKey, nullptr);
+    Kind kind = note != nullptr ? *note : kNone;
+    uint32_t mask = kind == kNone ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
+    bool media = attributes != nullptr ? mediaAttributes(attributes) : streamType == kStreamMusic;
+    bool hiRes = hiResLayout(sampleRate, kind == kNone ? format : kFormatPcmFloat, mask) &&
+                 (flags & ~kPerformanceFlags) == 0 && media && hiResEnabled();
+    // Only libwilhelm's tracks: other libraries' start() calls aren't hooked, so theirs couldn't go back.
+    bool canRebuild = note != nullptr && cbf != nullptr && !doNotReconnect;
+    if (hiRes) askForHiRes();
     if (kind != kNone) {
-        pthread_setspecific(slesKey, nullptr);
-        uint32_t mask = outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
         // Opened as libwilhelm opens a player in performance mode none: output flags 0, and notificationFrames 0 in
         // place of a negative count (sub-buffers per buffer, which set() takes only for a fast track). frameCount and
         // a positive notificationFrames count frames, which stay the same.
@@ -479,14 +980,18 @@ int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t fo
         if (status == 0) {
             LOGI("%s: OpenSL ES %u Hz %s for the hi-res path (asked for output flags 0x%x)", processName, sampleRate,
                  describe(kind), flags);
+            if (hiRes && canRebuild) addHolder(self, sampleRate, mask);
             return status;
         }
         LOGW("%s: opening an OpenSL ES %u Hz float track failed (%d), opening it as the app asked", processName,
              sampleRate, status);
+        hiRes = false;
     }
-    return origClientSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
-                         notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
-                         uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+    int status = origClientSet(self, streamType, sampleRate, format, channelMask, frameCount, flags, cbf, user,
+                               notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType,
+                               offloadInfo, uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
+    if (status == 0 && hiRes && canRebuild) addHolder(self, sampleRate, mask);
+    return status;
 }
 
 uint32_t hookedDevicesForStream(int stream) { return origDevicesForStream ? origDevicesForStream(stream) : 0; }
@@ -496,13 +1001,18 @@ void *nativeTrack(JNIEnv *env, jobject thiz) {
     return reinterpret_cast<void *>(static_cast<intptr_t>(env->GetLongField(thiz, nativeTrackField)));
 }
 
+void forgetJavaTrack(void *track) {
+    forget(track);
+    dropHolder(track);
+}
+
 void hookedRelease(JNIEnv *env, jobject thiz) {
-    forget(nativeTrack(env, thiz));
+    forgetJavaTrack(nativeTrack(env, thiz));
     origRelease(env, thiz);
 }
 
 void hookedFinalize(JNIEnv *env, jobject thiz) {
-    forget(nativeTrack(env, thiz));
+    forgetJavaTrack(nativeTrack(env, thiz));
     origFinalize(env, thiz);
 }
 
@@ -555,6 +1065,11 @@ public:
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
+        int companion = handoff ? api_->connectCompanion() : -1;
+        if (companion >= 0) {
+            shared = receiveShared(companion);
+            close(companion);
+        }
         if (args->nice_name != nullptr) {
             const char *name = env_->GetStringUTFChars(args->nice_name, nullptr);
             if (name != nullptr) {
@@ -574,6 +1089,11 @@ public:
         bool sles = registerOpenSlHooks();
         if (!java && !sles) return;
         bool committed = api_->pltHookCommit();
+        canGiveUp = shared != nullptr && origStart != nullptr && origStop != nullptr && origFlush != nullptr &&
+                    origCheck != nullptr && origDevicesForStream != nullptr && findTrackCalls();
+        if (handoff && !canGiveUp)
+            LOGW("%s: a paused track will keep the hi-res output (page %d, start %p, stop %p, flush %p, check %p)",
+                 processName, shared != nullptr, origStart, origStop, origFlush, origCheck);
         if (java && (!committed || origSet == nullptr || origWrite == nullptr))
             LOGW("%s: AudioTrack PLT hooks failed (set %p, write %p)", processName, origSet, origWrite);
         if (java && origDevicesForStream == nullptr)
@@ -612,7 +1132,19 @@ private:
         // Only to learn where AudioSystem::getDevicesForStream is: the hook passes every call through.
         api_->pltHookRegister(dev, inode, kDevicesSymbol, reinterpret_cast<void *>(hookedDevicesForStream),
                               reinterpret_cast<void **>(&origDevicesForStream));
+        registerPlayHooks(dev, inode);
         return true;
+    }
+
+    // start(), stop() and flush() through the PLT of a library whose tracks can give up the hi-res output.
+    void registerPlayHooks(dev_t dev, ino_t inode) {
+        if (shared == nullptr) return;
+        api_->pltHookRegister(dev, inode, kStartSymbol, reinterpret_cast<void *>(hookedStart),
+                              reinterpret_cast<void **>(&origStart));
+        api_->pltHookRegister(dev, inode, kStopSymbol, reinterpret_cast<void *>(hookedStop),
+                              reinterpret_cast<void **>(&origStop));
+        api_->pltHookRegister(dev, inode, kFlushSymbol, reinterpret_cast<void *>(hookedFlush),
+                              reinterpret_cast<void **>(&origFlush));
     }
 
     // OpenSL ES: the constructor through libwilhelm's PLT, and the set() call it makes through libaudioclient's.
@@ -632,6 +1164,10 @@ private:
                               reinterpret_cast<void **>(&origClientSet));
         api_->pltHookRegister(slesDev, slesInode, kConstructSymbol, reinterpret_cast<void *>(hookedConstruct),
                               reinterpret_cast<void **>(&origConstruct));
+        if (shared != nullptr)
+            api_->pltHookRegister(clientDev, clientInode, kCheckSymbol, reinterpret_cast<void *>(hookedCheck),
+                                  reinterpret_cast<void **>(&origCheck));
+        registerPlayHooks(slesDev, slesInode);
         return true;
     }
 
@@ -643,3 +1179,4 @@ private:
 }  // namespace
 
 REGISTER_ZYGISK_MODULE(PcmFloatModule)
+REGISTER_ZYGISK_COMPANION(shareWithApp)

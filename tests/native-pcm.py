@@ -70,12 +70,20 @@ set_perm() { chmod "$4" "$1"; }
         self.assertNotIn('Zygisk is off', result.stdout)
         self.assertNotIn('Turn on Native-rate PCM', result.stdout)
 
-    def test_update_keeps_mono_setting(self):
+    def test_update_keeps_settings(self):
         old = self.adb/'modules/firetv_native_pcm'
         old.mkdir(parents=True)
-        (old/'config.sh').write_text('MONO_MOVIE_CENTER=1\n')
-        self.assertEqual(self.install().returncode, 0)
-        self.assertIn('\nMONO_MOVIE_CENTER=1\n', (self.module/'config.sh').read_text())
+        fresh = (self.module/'config.sh').read_text()
+        # From a version without HIRES_HANDOFF: it stays off.
+        for text, mono, handoff in (('MONO_MOVIE_CENTER=1\n', 1, 0),
+                                    ('MONO_MOVIE_CENTER=0\nHIRES_HANDOFF=1\n', 0, 1),
+                                    ('MONO_MOVIE_CENTER=1\nHIRES_HANDOFF=0\n', 1, 0)):
+            (old/'config.sh').write_text(text)
+            (self.module/'config.sh').write_text(fresh)
+            self.assertEqual(self.install().returncode, 0)
+            self.assertEqual((self.module/'config.sh').read_text(),
+                             fresh.replace('MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}')
+                             .replace('HIRES_HANDOFF=0', f'HIRES_HANDOFF={handoff}'))
 
     def test_loads_into_apps_only_with_native_rate_pcm_on(self):
         boot = 'sh "$MODPATH/post-fs-data.sh"'

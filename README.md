@@ -214,9 +214,63 @@ format its stream really has, so a 16-bit stream can't be converted without the
 app noticing. AAudio's default format is float, which can use the
 high-resolution output without the companion.
 
+### When two apps want the high-resolution output
+
 Fire OS has one high-resolution output, and a track keeps it while it is paused.
-With one player paused, the next app's stereo therefore goes through the mixer.
-Force-stop the paused player to free the output.
+With one player paused, the next app's stereo therefore goes through the mixer and
+comes out at the paused track's rate: 48 kHz stereo at 44.1 kHz after a paused
+44.1 kHz song, for example.
+
+Most players let go when you leave them, but some don't:
+
+| App | After you pause and press Home |
+| --- | --- |
+| Wholphin | Music keeps it: still held after two and a half minutes, until another app took it. Films and episodes let go within seconds |
+| Spotify | Keeps it: still held after an hour. It also takes it as soon as it opens, before you play anything |
+| VLC, VRT MAX | Keep it: their track was still open after more than an hour |
+| Amazon Music, BBC iPlayer, ITVX, NOS, YouTube | Let go within about 20 seconds |
+
+This was checked on a Cube 3 in December 2026, and app updates can change it. To free
+the output yourself, force-stop the paused player. A change of picture mode or an HDMI
+reconnect, such as turning on the receiver, frees it too.
+
+The companion can have the paused app give the output up, but only when another app
+needs it. Until then the paused app keeps it and resumes exactly where it was. This is
+off by default, because an app that gave the output up skips up to about a quarter of a
+second when it resumes: the audio it had already buffered is lost. To change it, open
+**Fire TV AV → Release when needed**, then reboot. The app shows this setting while
+native-rate PCM is on.
+
+It's off by default, but strongly recommended to turn on if you use Wholphin Music, Spotify,
+VLC or VRT MAX. Otherwise they can keep the next app from playing at its native rate.
+
+You can also run one of these commands and reboot.
+
+```sh
+# A paused app gives up the high-resolution output when another app wants it
+adb shell "su -c 'sed -i s/^HIRES_HANDOFF=0/HIRES_HANDOFF=1/ /data/adb/modules/firetv_native_pcm/config.sh'"
+
+# A paused app keeps the output (default)
+adb shell "su -c 'sed -i s/^HIRES_HANDOFF=1/HIRES_HANDOFF=0/ /data/adb/modules/firetv_native_pcm/config.sh'"
+```
+
+With it on, a paused stereo track gives the output up when another app opens or
+resumes a track that needs it, whether either app uses Java `AudioTrack` or OpenSL ES.
+This includes float tracks that the companion doesn't convert. When the paused app
+plays again, it takes the output back if no other app is playing on it. Otherwise it
+plays through the mixer and tries again the next time it resumes.
+
+- A track that was opened but never played gives the output up too, once it has been
+  open for 5 seconds.
+- A track holding audio that the app has written but not played yet keeps the output,
+  because that audio would be lost. That can be a new track, or one the app refilled
+  after a stop or a seek while paused. It can give the output up once it has played, or
+  once the app flushes it.
+- A playing track keeps the output. So does a stopped one for 5 seconds, while it
+  plays what it has buffered.
+- 5.1 and 7.1 PCM tracks, AAudio streams, Fire OS's own media player and tracks for
+  an output device the app chose itself don't give the output up. AAudio streams do
+  ask for it.
 
 ### Mono movie tracks
 
@@ -284,6 +338,29 @@ The following tests used PS7718.5826N and a Denon AVR-X3900H.
   conversion and matched. AAudio float stereo at 44.1 kHz (AAudio's default format)
   matched with or without the companion; AAudio 16-bit stereo went through the mixer
   at 48 kHz, as stated below.
+- Two apps in turn, with `HIRES_HANDOFF=1`: a track at 44.1 kHz paused, another app
+  played 16-bit stereo at 48 kHz, then the first played again. The second app took the
+  output as it opened its track, and matched after the fade-in. The first matched before
+  the pause and again after it, back on the output. Between the two it lost 0.07 to 0.26 seconds, most with
+  blocking writes, and faded in again. This was tested with Java `AudioTrack` (16-bit
+  with blocking and non-blocking writes, float) and OpenSL ES as the paused app. An app
+  that resumed while the other was still playing went through the mixer. Spotify,
+  paused, gave the output up to the test app the same way, and took it back at
+  44.1 kHz when it played again (tested with an earlier build).
+- Also with `HIRES_HANDOFF=1`: a 48 kHz track that resumed while the other app played at
+  44.1 kHz went through the mixer, and took the output back the next time it resumed. A
+  paused 48 kHz track that was on the mixer already was left alone. A track that was
+  flushed and written to while the other app played kept everything it had taken.
+- Opened but never played, also with `HIRES_HANDOFF=1`: a 44.1 kHz OpenSL ES or Java track
+  gave the output up to another app's 48 kHz track, then played its whole file on it. Both
+  apps matched after the fade-in and nothing was lost. A track that had been written to, and
+  one opened 0.3 seconds earlier, kept the output. This was on a TV that takes 16-bit stereo.
+- Audio written after a flush and not played yet, also with `HIRES_HANDOFF=1`: a 44.1 kHz
+  Java track that waited 7 seconds kept the output when another app opened a 48 kHz track,
+  and then played every frame it had taken. The other app went through the mixer. An earlier
+  build lost those frames.
+- With `HIRES_HANDOFF=0`, the paused track kept the output and lost nothing, and the other
+  app went through the mixer.
 - Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
   same exact samples left and right. Movie tracks with the setting at 1, 16-bit at
   48 kHz and float at 192 kHz, reached it as an exact center channel of 5.1, the
