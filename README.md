@@ -237,7 +237,11 @@ The companion can have the paused app give the output up instead. This is off by
 default, because the paused app then skips up to about a quarter of a second when it
 resumes: the audio it had already buffered is lost. To change it, open **Fire TV AV →
 Release when paused**, then reboot. The app shows this setting while native-rate PCM is
-on. You can also run one of these commands and reboot.
+on.
+
+It's highly recommended to enable this switch if you use Spotify, VLC or VRT MAX.
+
+You can also run one of these commands and reboot.
 
 ```sh
 # A paused app gives up the high-resolution output when another app wants it
