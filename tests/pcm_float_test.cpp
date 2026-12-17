@@ -516,6 +516,7 @@ void testOpenSlThreadBuffers() {
 // Fire OS's outputs, as far as the library sees them: the mixer, and one hi-res output at a time, which closes when no
 // track uses it.
 constexpr int kMixer = 13;
+constexpr int kOtherMixer = 7;  // not the one music goes to
 int hiResOutput = 0, hiResUsers = 0, nextOutput = 100;
 uint32_t hiResRateOpen = 0;
 bool otherAppPlays = false;  // another app's track has the hi-res output: ours go to the mixer
@@ -562,7 +563,7 @@ int fakeSetOutputDevice(void *track, int device) {
     return 0;
 }
 int fakeSamplingRate(int output, uint32_t *rate) {
-    *rate = output == kMixer ? 48000 : output == hiResOutput ? hiResRateOpen : 0;
+    *rate = output == kMixer || output == kOtherMixer ? 48000 : output == hiResOutput ? hiResRateOpen : 0;
     return *rate != 0 ? 0 : -22;
 }
 int fakeStart(void *track) {
@@ -881,6 +882,169 @@ void testWritesBeforePlaying() {
     close(paused);
 }
 
+// Makes a track empty in one of three ways: opened, flushed while paused, or stopped.
+enum Emptied { kOpened, kFlushed, kStoppedPlaying };
+void openEmpty(FakeTrack &track, Emptied how) {
+    open(track);
+    if (how == kOpened) return;
+    hookedStart(&track);
+    if (how == kStoppedPlaying) {
+        hookedStop(&track);
+        return;
+    }
+    pauseTrack(track);
+    hookedFlush(&track);
+}
+// Another app wants the output, long after the track was opened, stopped or flushed.
+void askLater(FakeTrack &track) {
+    holderOf(&track)->stoppedAt -= kOpenMs + kDrainMs;
+    giveUpHiRes();
+}
+
+void testWritesThatTakeNothing() {
+    puts("a write the track took nothing from doesn't keep the output");
+    int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    for (Emptied how : {kOpened, kFlushed, kStoppedPlaying}) {
+        for (size_t size : {size_t{0}, size_t{3}, sizeof(pcm)}) {  // nothing, less than a frame, and a full buffer
+            resetFakes();
+            FakeTrack track;
+            openEmpty(track, how);
+            if (size == sizeof(pcm)) failAt = 0;
+            CHECK(hookedWrite(&track, pcm, size, false) <= 0 && written.empty());
+            CHECK(track.rebuilds == 0 && track.output == hiResOutput);
+            askLater(track);
+            CHECK(track.output == kMixer && track.rebuilds == 1 && givenUp == 1 && emptyTracks == 1);
+            // The first write that it takes goes back to the output, and stays.
+            failAt = SIZE_MAX;
+            CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+            CHECK(track.output == hiResOutput && track.rebuilds == 2 && givenUp == 0 && emptyTracks == 0);
+            askLater(track);
+            hookedStart(&track);
+            CHECK(track.active && track.output == hiResOutput && track.rebuilds == 2);
+            close(track);
+        }
+        // Once it has taken some, if only a part of a write, later ones that it takes nothing from change nothing.
+        resetFakes();
+        FakeTrack track;
+        openEmpty(track, how);
+        takes = 2 * sizeof(float);
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == 2 * sizeof(int16_t));
+        failAt = 1;
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock);
+        CHECK(hookedWrite(&track, pcm, 0, false) == 0);
+        askLater(track);
+        CHECK(track.output == hiResOutput && track.rebuilds == 0);
+        close(track);
+    }
+}
+
+void testRetriesWhileNothingIsTaken() {
+    puts("an empty track tries to go back once, not at each write it takes nothing from");
+    resetFakes();
+    FakeTrack track;
+    int16_t pcm[8] = {};
+    openEmpty(track, kFlushed);
+    askLater(track);
+    CHECK(track.output == kMixer && track.rebuilds == 1);
+    CHECK(hookedWrite(&track, pcm, 0, false) == 0 && track.rebuilds == 1);  // nothing to write: no try
+    otherAppPlays = true;
+    origWrite = [](void *, const void *, size_t, bool) -> ssize_t { return kWouldBlock; };
+    for (int i = 0; i < 3; i++) CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock);
+    CHECK(track.output == kMixer && track.rebuilds == 2);
+    otherAppPlays = false;
+    hookedFlush(&track);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock);
+    CHECK(track.output == hiResOutput && track.rebuilds == 3 && givenUp == 0);
+    askLater(track);  // given up again: a new try
+    CHECK(track.output == kMixer && track.rebuilds == 4);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock);
+    CHECK(track.output == hiResOutput && track.rebuilds == 5);
+    askLater(track);
+    otherAppPlays = true;
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == kWouldBlock);
+    CHECK(track.output == kMixer && track.rebuilds == 7);
+    otherAppPlays = false;  // nothing to lose: start() tries again
+    hookedStart(&track);
+    CHECK(track.active && track.output == hiResOutput && track.rebuilds == 8);
+    origWrite = fakeWrite;
+    close(track);
+}
+
+void testCallsDuringWrite() {
+    puts("a write in progress keeps the output, and counts for the track and the start it was made for");
+    static FakeTrack *current;
+    static void (*during)();
+    static ssize_t result;
+    int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const ssize_t all = sizeof(pcm), allFloat = 8 * sizeof(float);
+    auto write = [&](FakeTrack &track, void (*call)(), ssize_t returns) {
+        current = &track;
+        during = call;
+        result = returns;
+        origWrite = [](void *, const void *, size_t, bool) {
+            during();
+            return result;
+        };
+        ssize_t status = hookedWrite(&track, pcm, sizeof(pcm), true);
+        origWrite = fakeWrite;
+        return status;
+    };
+    for (Emptied how : {kOpened, kFlushed, kStoppedPlaying}) {
+        for (bool accepted : {true, false}) {
+            resetFakes();
+            FakeTrack track;
+            openEmpty(track, how);
+            CHECK(write(track, [] { askLater(*current); }, accepted ? allFloat : kWouldBlock) ==
+                  (accepted ? all : kWouldBlock));
+            CHECK(track.rebuilds == 0 && track.output == hiResOutput);
+            askLater(track);
+            CHECK(track.rebuilds == (accepted ? 0 : 1) && (track.output == kMixer) == !accepted);
+            close(track);
+        }
+    }
+    // Flushed meanwhile: what the write still puts in stays.
+    resetFakes();
+    FakeTrack flushed;
+    openEmpty(flushed, kOpened);
+    write(flushed, [] { hookedFlush(current); }, allFloat);
+    askLater(flushed);
+    CHECK(flushed.rebuilds == 0 && emptyTracks == 0);
+    close(flushed);
+    // Started and paused meanwhile: a paused track, which gives the output up also while the write waits for room.
+    FakeTrack paused;
+    openEmpty(paused, kOpened);
+    write(paused, [] {
+        hookedStart(current);
+        pauseTrack(*current);
+        giveUpHiRes();
+    }, allFloat);
+    CHECK(paused.output == kMixer && paused.rebuilds == 1);
+    close(paused);
+    // Started and stopped meanwhile: what it took has played out.
+    FakeTrack stopped;
+    openEmpty(stopped, kOpened);
+    write(stopped, [] {
+        hookedStart(current);
+        hookedStop(current);
+    }, allFloat);
+    CHECK(emptyTracks == 1);
+    askLater(stopped);
+    CHECK(stopped.output == kMixer);
+    close(stopped);
+    // Released meanwhile, and another track opened in its place: the write isn't that one's.
+    FakeTrack reopened;
+    openEmpty(reopened, kOpened);
+    write(reopened, [] {
+        close(*current);
+        open(*current);
+    }, allFloat);
+    CHECK(emptyTracks == 1);
+    askLater(reopened);
+    CHECK(reopened.output == kMixer);
+    close(reopened);
+    CHECK(emptyTracks == 0 && givenUp == 0);
+}
+
 void testOtherThreadsDuringStart() {
     puts("a write, a stop or a flush from another thread during start() doesn't move the track");
     static int16_t pcm[8] = {};
@@ -1009,6 +1173,17 @@ void testUncertainOutput() {
     CHECK(track.output == kMixer && chosen.rebuilds == 0 && chosen.output == hiResOutput);
     close(track);
     close(chosen);
+    // An output at another rate than the track's mixes, also if it isn't the one music goes to.
+    FakeTrack mixed;
+    open(mixed);
+    leaveOutput(&mixed);
+    mixed.output = kOtherMixer;
+    hookedStart(&mixed);
+    pauseTrack(mixed);
+    giveUpHiRes();
+    CHECK(mixed.rebuilds == 0 && givenUp == 0);
+    mixed.output = 0;
+    close(mixed);
 }
 
 void testMixerOnlyAt48k() {
@@ -1258,6 +1433,9 @@ int main() {
     testTakeBackLater();
     testWritesAfterGivingUp();
     testWritesBeforePlaying();
+    testWritesThatTakeNothing();
+    testRetriesWhileNothingIsTaken();
+    testCallsDuringWrite();
     testOtherThreadsDuringStart();
     testBusyOutputAfterFlush();
     testRetryAfterWrites();

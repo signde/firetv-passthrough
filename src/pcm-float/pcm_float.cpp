@@ -422,7 +422,10 @@ struct Holder {
     uint32_t sampleRate;
     Call lastCall;
     bool gaveUp;        // moved to the mixer
-    bool empty;         // nothing written to it since it was opened, stopped or flushed, and not started since
+    bool empty;         // has taken no audio since it was opened, stopped or flushed, and not started since
+    bool triedBack;     // tried to go back since it became empty or gave the output up
+    int writing;        // writes in progress that began in this round while it was empty
+    uint64_t round;     // a new one each time it is opened or started: a write from an earlier round doesn't count
     int64_t stoppedAt;  // when it was opened, stopped or flushed
 };
 constexpr int kHolders = 64;
@@ -430,6 +433,7 @@ Holder holders[kHolders] = {};
 pthread_mutex_t holderLock = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<int> givenUp{0};      // holders with gaveUp set, and with empty set: write() looks for its track only when
 std::atomic<int> emptyTracks{0};  // there are any
+uint64_t rounds = 0;
 bool watching = false;
 std::atomic<bool> denying{false};  // Fire OS's hi-res check answers no while this app moves its tracks to the mixer
 const char kRefId = 0;             // the id of this library's references
@@ -448,10 +452,17 @@ void setEmpty(Holder *holder, bool empty) {
     if (holder->empty != empty) emptyTracks.fetch_add(empty ? 1 : -1, std::memory_order_acq_rel);
     holder->empty = empty;
 }
-// Whether the track holds audio the app wrote to play from its next start(). Only start() or a flush ends that: a
-// rebuild before then would lose the audio, and the app wouldn't know.
+// Whether the track holds audio the app wrote to play from its next start(), or is being written to. Only start() or a
+// flush ends that: a rebuild before then would lose the audio, and the app wouldn't know.
 bool hasWaitingAudio(const Holder *holder) {
-    return (holder->lastCall == kNeverStarted || holder->lastCall == kStopped) && !holder->empty;
+    return (holder->lastCall == kNeverStarted || holder->lastCall == kStopped) &&
+           (!holder->empty || holder->writing > 0);
+}
+void noteStart(Holder *holder, Call call) {
+    holder->lastCall = call;
+    setEmpty(holder, false);
+    holder->writing = 0;
+    holder->round = ++rounds;
 }
 void clearHolder(Holder *holder) {
     setGaveUp(holder, false);
@@ -532,6 +543,7 @@ void giveUpHiRes() {
             continue;
         }
         setGaveUp(holder, true);
+        holder->triedBack = false;
         outputs[count++] = output;
         LOGI("%s: %s %u Hz track gave up the hi-res output for another app", processName,
              holder->lastCall == kNeverStarted ? "unplayed" : "paused", holder->sampleRate);
@@ -584,7 +596,8 @@ void addHolder(void *track, uint32_t sampleRate, uint32_t channelMask) {
     if (slot != nullptr) clearHolder(slot);
     slot = holderOf(nullptr);
     if (slot != nullptr) {
-        *slot = {track, calls.createWeak(track, &kRefId), sampleRate, kNeverStarted, false, false, nowMs()};
+        *slot = {track, calls.createWeak(track, &kRefId), sampleRate, kNeverStarted, false, false, false, 0, ++rounds,
+                 nowMs()};
         setEmpty(slot, true);
         pthread_t thread;
         if (!watching && pthread_create(&thread, nullptr, watchRequests, nullptr) == 0) {
@@ -619,8 +632,7 @@ int hookedStart(void *self) {
         if (Holder *holder = holderOf(self)) {
             held = true;
             if (holder->gaveUp && !hasWaitingAudio(holder)) takeBack = holder->sampleRate;
-            holder->lastCall = kStarting;
-            setEmpty(holder, false);
+            noteStart(holder, kStarting);
         }
         pthread_mutex_unlock(&holderLock);
     }
@@ -628,10 +640,7 @@ int hookedStart(void *self) {
     int status = origStart(self);
     if (held) {
         pthread_mutex_lock(&holderLock);
-        if (Holder *holder = holderOf(self)) {
-            holder->lastCall = kStarted;
-            setEmpty(holder, false);  // again, for a stop or a flush meanwhile
-        }
+        if (Holder *holder = holderOf(self)) noteStart(holder, kStarted);  // whatever was called meanwhile
         pthread_mutex_unlock(&holderLock);
     }
     return status;
@@ -644,7 +653,10 @@ void noteStopped(void *track, bool ifStopped) {
     Holder *holder = holderOf(track);
     if (holder != nullptr && (!ifStopped || calls.stopped(track))) {
         // A flush empties the buffer, and a stop lets it play out. A stop does nothing to a track that isn't started.
-        if (ifStopped || !hasWaitingAudio(holder)) setEmpty(holder, true);
+        if (ifStopped || !hasWaitingAudio(holder)) {
+            setEmpty(holder, true);
+            holder->triedBack = false;
+        }
         if (holder->lastCall != kNeverStarted) holder->lastCall = kStopped;
         holder->stoppedAt = nowMs();
     }
@@ -664,20 +676,36 @@ void hookedFlush(void *self) {
 // paused track takes no non-blocking writes, as when its buffer is full (a player keeps that full while paused). With a
 // new track, and after a stop or a flush, an app writes first and plays then, so the track tries to go back before the
 // first such write. Whether or not that works, it then stays where it is until it has played or is flushed (see
-// hasWaitingAudio).
-bool beforeWrite(void *track, bool blocking) {
+// hasWaitingAudio), unless it took nothing. For a write to an empty track, *round is what afterWrite() needs.
+bool beforeWrite(void *track, bool blocking, uint64_t *round) {
     uint32_t takeBack = 0;
     bool full = false;
     pthread_mutex_lock(&holderLock);
     Holder *holder = holderOf(track);
-    if (holder != nullptr) {
-        if (holder->gaveUp && holder->empty) takeBack = holder->sampleRate;
-        if (holder->gaveUp && holder->lastCall == kStarted) full = !blocking && calls.stopped(track);
-        setEmpty(holder, false);
+    if (holder != nullptr && holder->empty) {
+        if (holder->gaveUp && !holder->triedBack) {
+            takeBack = holder->sampleRate;
+            holder->triedBack = true;
+        }
+        holder->writing++;
+        *round = holder->round;
+    } else if (holder != nullptr && holder->gaveUp && holder->lastCall == kStarted) {
+        full = !blocking && calls.stopped(track);
     }
     pthread_mutex_unlock(&holderLock);
     if (takeBack != 0 && canTakeBack()) takeBackHiRes(track, takeBack);
     return !full;
+}
+
+// After a write to a track that was empty. If the track took none of it, it is as empty as before.
+void afterWrite(void *track, uint64_t round, bool accepted) {
+    pthread_mutex_lock(&holderLock);
+    Holder *holder = holderOf(track);
+    if (holder != nullptr && holder->round == round) {
+        holder->writing--;
+        if (accepted) setEmpty(holder, false);
+    }
+    pthread_mutex_unlock(&holderLock);
 }
 
 Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint32_t flags,
@@ -805,10 +833,7 @@ void convert(Kind kind, const void *buffer, size_t frames, float *out) {
 
 // Returns the app's bytes written, as AudioTrack::write does: whole frames only, fewer than asked when a non-blocking
 // write fills the buffer or the track stops, and an error only when nothing was written.
-ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
-    if (givenUp.load(std::memory_order_acquire) + emptyTracks.load(std::memory_order_acquire) > 0 &&
-        !beforeWrite(self, blocking))
-        return kWouldBlock;
+ssize_t convertAndWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
     Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
     if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
     size_t inFrame = inFrameBytes(kind);
@@ -829,6 +854,17 @@ ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocki
         if (writtenFrames < chunk) break;
     }
     return static_cast<ssize_t>(done * inFrame);
+}
+
+ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
+    uint64_t round = 0;
+    if (buffer != nullptr && static_cast<ssize_t>(userSize) > 0 &&
+        givenUp.load(std::memory_order_acquire) + emptyTracks.load(std::memory_order_acquire) > 0 &&
+        !beforeWrite(self, blocking, &round))
+        return kWouldBlock;
+    ssize_t written = convertAndWrite(self, buffer, userSize, blocking);
+    if (round != 0) afterWrite(self, round, written > 0);
+    return written;
 }
 
 // OpenSL ES. libwilhelm's callback, which the converting callbacks call: libwilhelm has one for all its players.
