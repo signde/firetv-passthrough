@@ -241,8 +241,11 @@ This includes float tracks that the companion doesn't convert. When the paused a
 plays again, it takes the output back if no other app is playing on it. Otherwise it
 plays through the mixer and tries again the next time it resumes.
 
+- A track that was opened but never played gives the output up too, once it has been
+  open for 5 seconds. If the app has already written audio to it, it keeps the output,
+  because that audio would be lost.
 - A playing track keeps the output. So does a stopped one for 5 seconds, while it
-  plays what it has buffered, and one that was opened but never played.
+  plays what it has buffered.
 - 5.1 and 7.1 PCM tracks, AAudio streams, Fire OS's own media player and tracks for
   an output device the app chose itself don't give the output up. AAudio streams do
   ask for it.

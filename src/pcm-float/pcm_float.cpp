@@ -31,12 +31,12 @@
 // Fire OS opens one hi-res output at a time, and a paused track keeps it: other apps' tracks then go through the
 // mixer. With HIRES_HANDOFF=1 in config.sh (off by default), a paused app gives the output up when another app wants
 // it. An app about to open a track for the hi-res output asks through a page of memory all apps share, which the
-// module's Zygisk companion process hands out. An app whose Java or OpenSL ES hi-res tracks are all paused then has
-// Android rebuild them (setOutputDevice() marks a track invalid, and the next call that needs it opens it again, as
-// after an HDMI change) while the hook on Fire OS's hi-res check answers no, which puts them on the mixer. Playing
-// such a track again has it rebuilt on the hi-res output. A rebuilt track loses what it had buffered but not played.
-// Without the companion process, or if a call this needs is missing, a paused track keeps the output and everything
-// else works the same. With the setting off, none of this is hooked and the companion process isn't asked.
+// module's Zygisk companion process hands out. An app whose Java or OpenSL ES hi-res tracks are all paused, or opened
+// and never used, then has Android rebuild them (setOutputDevice() marks a track invalid, and the next call that needs
+// it opens it again, as after an HDMI change) while the hook on Fire OS's hi-res check answers no, which puts them on
+// the mixer. Playing such a track has it rebuilt on the hi-res output. A rebuilt track loses what it had buffered but
+// not played. Without the companion process, or if a call this needs is missing, a paused track keeps the output and
+// everything else works the same. With the setting off, none of this is hooked and the companion process isn't asked.
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -283,6 +283,7 @@ constexpr size_t kSharedSize = 4096;
 constexpr int64_t kAnswerMs = 250;  // the longest an app waits for the others before it opens a track
 constexpr int64_t kCloseMs = 150;   // the longest a watcher waits for the output it gave up to close
 constexpr int64_t kDrainMs = 5000;  // a stopped track still plays what it has buffered: not given up before this
+constexpr int64_t kOpenMs = 5000;   // a new track usually plays in a moment: not given up before this
 
 Shared *shared = nullptr;
 bool canGiveUp = false;  // the page, the hooks and the calls below are all there
@@ -422,12 +423,14 @@ struct Holder {
     Call lastCall;
     bool gaveUp;        // moved to the mixer
     bool triedBack;     // tried to go back before the app wrote what it holds now: not rebuilt again before it plays
-    int64_t stoppedAt;  // when lastCall became kStopped
+    bool unused;        // never started, and nothing written to it since it was opened or flushed
+    int64_t stoppedAt;  // when lastCall became kStopped, or the track was opened
 };
 constexpr int kHolders = 64;
 Holder holders[kHolders] = {};
 pthread_mutex_t holderLock = PTHREAD_MUTEX_INITIALIZER;
-std::atomic<int> givenUp{0};  // holders with gaveUp set: write() looks for its track only when there are any
+std::atomic<int> givenUp{0};  // holders with gaveUp set, and with unused set: write() looks for its track only when
+std::atomic<int> unused{0};   // there are any
 bool watching = false;
 std::atomic<bool> denying{false};  // Fire OS's hi-res check answers no while this app moves its tracks to the mixer
 const char kRefId = 0;             // the id of this library's references
@@ -442,8 +445,13 @@ void setGaveUp(Holder *holder, bool gaveUp) {
     if (holder->gaveUp != gaveUp) givenUp.fetch_add(gaveUp ? 1 : -1, std::memory_order_acq_rel);
     holder->gaveUp = gaveUp;
 }
+void setUnused(Holder *holder, bool isUnused) {
+    if (holder->unused != isUnused) unused.fetch_add(isUnused ? 1 : -1, std::memory_order_acq_rel);
+    holder->unused = isUnused;
+}
 void clearHolder(Holder *holder) {
     setGaveUp(holder, false);
+    setUnused(holder, false);
     calls.decWeak(holder->weak, &kRefId);
     *holder = {};
 }
@@ -496,7 +504,9 @@ void giveUpHiRes() {
             playing = true;
             continue;
         }
-        if (holder->lastCall == kNeverStarted) continue;  // perhaps still in its constructor, without a reference
+        // A track that was never started is moved only while there is nothing in it: start() counts from 0, so the app
+        // wouldn't know what was lost. A new one is perhaps still in its constructor, without a reference.
+        if (holder->lastCall == kNeverStarted && (!holder->unused || start - holder->stoppedAt < kOpenMs)) continue;
         if (!calls.attemptIncStrong(holder->weak, &kRefId)) {
             clearHolder(holder);
             continue;
@@ -521,7 +531,8 @@ void giveUpHiRes() {
         setGaveUp(holder, true);
         holder->triedBack = false;
         outputs[count++] = output;
-        LOGI("%s: paused %u Hz track gave up the hi-res output for another app", processName, holder->sampleRate);
+        LOGI("%s: %s %u Hz track gave up the hi-res output for another app", processName,
+             holder->lastCall == kNeverStarted ? "unplayed" : "paused", holder->sampleRate);
     }
     pthread_mutex_unlock(&holderLock);
     for (void *track : kept)  // the last reference deletes the track: not under the lock
@@ -571,7 +582,8 @@ void addHolder(void *track, uint32_t sampleRate, uint32_t channelMask) {
     if (slot != nullptr) clearHolder(slot);
     slot = holderOf(nullptr);
     if (slot != nullptr) {
-        *slot = {track, calls.createWeak(track, &kRefId), sampleRate, kNeverStarted, false, false, 0};
+        *slot = {track, calls.createWeak(track, &kRefId), sampleRate, kNeverStarted, false, false, false, nowMs()};
+        setUnused(slot, true);
         pthread_t thread;
         if (!watching && pthread_create(&thread, nullptr, watchRequests, nullptr) == 0) {
             pthread_setname_np(thread, "FireTVAV-pcm");
@@ -605,6 +617,7 @@ int hookedStart(void *self) {
         if (Holder *holder = holderOf(self)) {
             held = true;
             holder->lastCall = kStarting;
+            setUnused(holder, false);
             if (holder->gaveUp && !holder->triedBack) takeBack = holder->sampleRate;
             holder->triedBack = false;
         }
@@ -625,10 +638,13 @@ void noteStopped(void *track, bool ifStopped) {
     if (!canGiveUp) return;
     pthread_mutex_lock(&holderLock);
     Holder *holder = holderOf(track);
-    if (holder != nullptr && holder->lastCall != kNeverStarted && (!ifStopped || calls.stopped(track))) {
-        holder->lastCall = kStopped;
+    if (holder != nullptr && (!ifStopped || calls.stopped(track))) {
+        if (holder->lastCall != kNeverStarted) holder->lastCall = kStopped;
         holder->stoppedAt = nowMs();
-        if (ifStopped) holder->triedBack = false;  // a flush empties the buffer
+        if (ifStopped) {  // a flush empties the buffer
+            holder->triedBack = false;
+            setUnused(holder, holder->lastCall == kNeverStarted);
+        }
     }
     pthread_mutex_unlock(&holderLock);
 }
@@ -641,18 +657,20 @@ void hookedFlush(void *self) {
     noteStopped(self, true);
 }
 
-// Before a write to a track that may have given up the hi-res output; returns false when the write is to report a full
-// buffer instead. What is written while the track is on the mixer is lost when it goes back, so a paused track takes no
-// non-blocking writes, as when its buffer is full (a player keeps that full while paused). After a stop or a flush an
-// app writes first and plays then, so the track tries to go back before the first such write. Whether or not that
-// works, it then stays where it is until it has played: another rebuild would lose those writes.
+// Before a write to a track that may have given up the hi-res output, or could because it is unused; returns false when
+// the write is to report a full buffer instead. What is written while the track is on the mixer is lost when it goes
+// back, so a paused track takes no non-blocking writes, as when its buffer is full (a player keeps that full while
+// paused). With a new track, and after a stop or a flush, an app writes first and plays then, so the track tries to go
+// back before the first such write. Whether or not that works, it then stays where it is until it has played: another
+// rebuild would lose those writes.
 bool beforeWrite(void *track, bool blocking) {
     uint32_t takeBack = 0;
     bool full = false;
     pthread_mutex_lock(&holderLock);
     Holder *holder = holderOf(track);
+    if (holder != nullptr) setUnused(holder, false);
     if (holder != nullptr && holder->gaveUp) {
-        if (holder->lastCall == kStopped && !holder->triedBack) {
+        if ((holder->lastCall == kStopped || holder->lastCall == kNeverStarted) && !holder->triedBack) {
             takeBack = holder->sampleRate;
             holder->triedBack = true;
             holder->stoppedAt = nowMs();  // not given up again before it plays
@@ -791,7 +809,9 @@ void convert(Kind kind, const void *buffer, size_t frames, float *out) {
 // Returns the app's bytes written, as AudioTrack::write does: whole frames only, fewer than asked when a non-blocking
 // write fills the buffer or the track stops, and an error only when nothing was written.
 ssize_t hookedWrite(void *self, const void *buffer, size_t userSize, bool blocking) {
-    if (givenUp.load(std::memory_order_acquire) > 0 && !beforeWrite(self, blocking)) return kWouldBlock;
+    if (givenUp.load(std::memory_order_acquire) + unused.load(std::memory_order_acquire) > 0 &&
+        !beforeWrite(self, blocking))
+        return kWouldBlock;
     Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
     if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
     size_t inFrame = inFrameBytes(kind);

@@ -621,7 +621,7 @@ void testGiveUp() {
         FakeTrack track;
         open(track, kFormatPcm16, kChannelOutStereo, sles);
         CHECK(held(track) && track.output == hiResOutput);
-        giveUpHiRes();  // never started: perhaps still being made
+        giveUpHiRes();  // just opened: perhaps still being made
         CHECK(track.rebuilds == 0);
         hookedStart(&track);
         giveUpHiRes();  // playing
@@ -640,6 +640,98 @@ void testGiveUp() {
         CHECK(track.rebuilds == 2);
         close(track);
     }
+}
+
+void testGiveUpUnplayed() {
+    puts("an app that opened a track and never used it gives up the hi-res output");
+    for (bool sles : {false, true}) {
+        resetFakes();
+        FakeTrack track;
+        open(track, kFormatPcm16, kChannelOutStereo, sles);
+        CHECK(unused == 1);
+        holderOf(&track)->stoppedAt -= kOpenMs - 1000;
+        giveUpHiRes();  // it may play in a moment
+        CHECK(track.rebuilds == 0 && track.strong == 1);
+        holderOf(&track)->stoppedAt -= 1000;
+        giveUpHiRes();
+        CHECK(track.output == kMixer && hiResOutput == 0 && givenUp == 1 && track.rebuilds == 1 && track.strong == 1);
+        giveUpHiRes();
+        CHECK(track.rebuilds == 1);
+        hookedStart(&track);
+        CHECK(track.active && track.output == hiResOutput && hiResOutput != 0 && track.rebuilds == 2);
+        CHECK(givenUp == 0 && unused == 0);
+        close(track);
+    }
+    // Another app plays: the mixer for now, and the hi-res output the next time.
+    resetFakes();
+    FakeTrack track;
+    open(track);
+    holderOf(&track)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    otherAppPlays = true;
+    hookedStart(&track);
+    CHECK(track.active && track.output == kMixer && givenUp == 1);
+    pauseTrack(track);
+    otherAppPlays = false;
+    hookedStart(&track);
+    CHECK(track.output == hiResOutput && givenUp == 0);
+    close(track);
+    // A track that is released unused isn't counted any more, nor one that is opened again.
+    open(track);
+    CHECK(unused == 1);
+    open(track);
+    CHECK(unused == 1);
+    close(track);
+    CHECK(unused == 0);
+}
+
+void testUnplayedWithAudio() {
+    puts("a track that was written to and never played keeps the output, and loses nothing");
+    resetFakes();
+    FakeTrack track;
+    int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    open(track);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && unused == 0);
+    holderOf(&track)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    CHECK(track.rebuilds == 0 && track.output == hiResOutput);
+    hookedStop(&track);  // it isn't playing: the audio stays in it
+    holderOf(&track)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    CHECK(track.rebuilds == 0);
+    hookedFlush(&track);  // now it's empty, but the app may write and play in a moment
+    CHECK(unused == 1);
+    giveUpHiRes();
+    CHECK(track.rebuilds == 0);
+    holderOf(&track)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    CHECK(track.output == kMixer && givenUp == 1);
+    // The app writes before it plays: back before the first write, which then stays.
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    CHECK(track.output == hiResOutput && track.rebuilds == 2 && givenUp == 0 && unused == 0);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+    holderOf(&track)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    hookedStart(&track);
+    CHECK(track.active && track.rebuilds == 2);
+    close(track);
+
+    // Another app plays at that first write: the writes stay on the mixer, also when the output is free by the start.
+    FakeTrack late;
+    open(late);
+    holderOf(&late)->stoppedAt -= kOpenMs;
+    giveUpHiRes();
+    otherAppPlays = true;
+    for (int i = 0; i < 3; i++) CHECK(hookedWrite(&late, pcm, sizeof(pcm), false) == sizeof(pcm));
+    CHECK(late.output == kMixer && late.rebuilds == 2);
+    otherAppPlays = false;
+    hookedStart(&late);
+    CHECK(late.active && late.output == kMixer && late.rebuilds == 2 && givenUp == 1);
+    pauseTrack(late);
+    hookedStart(&late);
+    CHECK(late.output == hiResOutput && late.rebuilds == 3 && givenUp == 0);
+    close(late);
+    CHECK(unused == 0);
 }
 
 void testGiveUpWhilePlaying() {
@@ -717,7 +809,7 @@ void testWritesAfterGivingUp() {
     CHECK(hookedWrite(&other, pcm, sizeof(pcm), false) == sizeof(pcm));
     // After a flush the app writes first, then plays.
     hookedFlush(&track);
-    CHECK(holderOf(&track)->lastCall == kStopped && track.output == kMixer);
+    CHECK(holderOf(&track)->lastCall == kStopped && track.output == kMixer && unused == 0);
     holderOf(&track)->stoppedAt -= kDrainMs;
     CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
     CHECK(track.output == hiResOutput && givenUp == 0 && track.rebuilds == 2);
@@ -1068,6 +1160,8 @@ int main() {
     canGiveUp = true;
     testOtherProcess();  // first: it forks, so before this process has a watcher thread
     testGiveUp();
+    testGiveUpUnplayed();
+    testUnplayedWithAudio();
     testGiveUpWhilePlaying();
     testTakeBackLater();
     testWritesAfterGivingUp();
