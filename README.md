@@ -219,7 +219,19 @@ high-resolution output without the companion.
 Fire OS has one high-resolution output, and a track keeps it while it is paused.
 With one player paused, the next app's stereo therefore goes through the mixer and
 comes out at the paused track's rate: 48 kHz stereo at 44.1 kHz after a paused
-44.1 kHz song, for example. Force-stop the paused player to free the output.
+44.1 kHz song, for example.
+
+Most players let go when you leave them, but some don't:
+
+| App | After you pause and press Home |
+| --- | --- |
+| Spotify | Keeps it: still held after an hour. It also takes it as soon as it opens, before you play anything |
+| VLC, VRT MAX | Keep it: their track was still open after more than an hour |
+| Amazon Music, BBC iPlayer, ITVX, NOS, YouTube | Let go within about 20 seconds |
+
+This was checked on a Cube 3 in December 2026, and app updates can change it. To free
+the output yourself, force-stop the paused player. A change of picture mode or an HDMI
+reconnect, such as turning on the receiver, frees it too.
 
 The companion can have the paused app give the output up instead. This is off by
 default, because the paused app then skips up to about a quarter of a second when it
@@ -329,6 +341,10 @@ The following tests used PS7718.5826N and a Denon AVR-X3900H.
   44.1 kHz went through the mixer, and took the output back the next time it resumed. A
   paused 48 kHz track that was on the mixer already was left alone. A track that was
   flushed and written to while the other app played kept everything it had taken.
+- Opened but never played, also with `HIRES_HANDOFF=1`: a 44.1 kHz OpenSL ES or Java track
+  gave the output up to another app's 48 kHz track, then played its whole file on it. Both
+  apps matched after the fade-in and nothing was lost. A track that had been written to, and
+  one opened 0.3 seconds earlier, kept the output. This was on a TV that takes 16-bit stereo.
 - With `HIRES_HANDOFF=0`, the paused track kept the output and lost nothing, and the other
   app went through the mixer.
 - Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
