@@ -167,7 +167,7 @@ public final class SettingsActivity extends Activity {
             !available[HANDOFF] ? "Needs the Zygisk companion module" :
             !pcm.equals("1") || !companion.equals("enabled") ? "Takes effect when native-rate PCM and the companion are enabled" :
             "Needed if you use apps like Spotify, VLC or VRT MAX. They hold native-rate output even after you leave them.\n" +
-            "This lets other apps use it. A released app skips up to ¼ second on resume. Reboot after changing.");
+            "This forces them to release it for other apps. They resume within ¼ second of the pause. Reboot after changing.");
         String overlay = s[2+OVERLAY*2];
         details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
             overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :
