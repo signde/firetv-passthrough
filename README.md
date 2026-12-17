@@ -225,6 +225,7 @@ Most players let go when you leave them, but some don't:
 
 | App | After you pause and press Home |
 | --- | --- |
+| Wholphin | Music keeps it: still held after two and a half minutes, until another app took it. Films and episodes let go within seconds |
 | Spotify | Keeps it: still held after an hour. It also takes it as soon as it opens, before you play anything |
 | VLC, VRT MAX | Keep it: their track was still open after more than an hour |
 | Amazon Music, BBC iPlayer, ITVX, NOS, YouTube | Let go within about 20 seconds |
@@ -239,7 +240,7 @@ resumes: the audio it had already buffered is lost. To change it, open **Fire TV
 Release when paused**, then reboot. The app shows this setting while native-rate PCM is
 on.
 
-It's highly recommended to enable this switch if you use Spotify, VLC or VRT MAX.
+It's highly recommended to enable this switch if you use Wholphin Music, Spotify, VLC or VRT MAX.
 
 You can also run one of these commands and reboot.
 
