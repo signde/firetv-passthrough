@@ -648,7 +648,7 @@ void testGiveUpUnplayed() {
         resetFakes();
         FakeTrack track;
         open(track, kFormatPcm16, kChannelOutStereo, sles);
-        CHECK(unused == 1);
+        CHECK(emptyTracks == 1);
         holderOf(&track)->stoppedAt -= kOpenMs - 1000;
         giveUpHiRes();  // it may play in a moment
         CHECK(track.rebuilds == 0 && track.strong == 1);
@@ -659,7 +659,7 @@ void testGiveUpUnplayed() {
         CHECK(track.rebuilds == 1);
         hookedStart(&track);
         CHECK(track.active && track.output == hiResOutput && hiResOutput != 0 && track.rebuilds == 2);
-        CHECK(givenUp == 0 && unused == 0);
+        CHECK(givenUp == 0 && emptyTracks == 0);
         close(track);
     }
     // Another app plays: the mixer for now, and the hi-res output the next time.
@@ -678,11 +678,11 @@ void testGiveUpUnplayed() {
     close(track);
     // A track that is released unused isn't counted any more, nor one that is opened again.
     open(track);
-    CHECK(unused == 1);
+    CHECK(emptyTracks == 1);
     open(track);
-    CHECK(unused == 1);
+    CHECK(emptyTracks == 1);
     close(track);
-    CHECK(unused == 0);
+    CHECK(emptyTracks == 0);
 }
 
 void testUnplayedWithAudio() {
@@ -691,7 +691,7 @@ void testUnplayedWithAudio() {
     FakeTrack track;
     int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     open(track);
-    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && unused == 0);
+    CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && emptyTracks == 0);
     holderOf(&track)->stoppedAt -= kOpenMs;
     giveUpHiRes();
     CHECK(track.rebuilds == 0 && track.output == hiResOutput);
@@ -700,7 +700,7 @@ void testUnplayedWithAudio() {
     giveUpHiRes();
     CHECK(track.rebuilds == 0);
     hookedFlush(&track);  // now it's empty, but the app may write and play in a moment
-    CHECK(unused == 1);
+    CHECK(emptyTracks == 1);
     giveUpHiRes();
     CHECK(track.rebuilds == 0);
     holderOf(&track)->stoppedAt -= kOpenMs;
@@ -708,7 +708,7 @@ void testUnplayedWithAudio() {
     CHECK(track.output == kMixer && givenUp == 1);
     // The app writes before it plays: back before the first write, which then stays.
     CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
-    CHECK(track.output == hiResOutput && track.rebuilds == 2 && givenUp == 0 && unused == 0);
+    CHECK(track.output == hiResOutput && track.rebuilds == 2 && givenUp == 0 && emptyTracks == 0);
     CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
     holderOf(&track)->stoppedAt -= kOpenMs;
     giveUpHiRes();
@@ -731,7 +731,7 @@ void testUnplayedWithAudio() {
     hookedStart(&late);
     CHECK(late.output == hiResOutput && late.rebuilds == 3 && givenUp == 0);
     close(late);
-    CHECK(unused == 0);
+    CHECK(emptyTracks == 0);
 }
 
 void testGiveUpWhilePlaying() {
@@ -809,14 +809,102 @@ void testWritesAfterGivingUp() {
     CHECK(hookedWrite(&other, pcm, sizeof(pcm), false) == sizeof(pcm));
     // After a flush the app writes first, then plays.
     hookedFlush(&track);
-    CHECK(holderOf(&track)->lastCall == kStopped && track.output == kMixer && unused == 0);
+    CHECK(holderOf(&track)->lastCall == kStopped && track.output == kMixer && emptyTracks == 1);
     holderOf(&track)->stoppedAt -= kDrainMs;
     CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
-    CHECK(track.output == hiResOutput && givenUp == 0 && track.rebuilds == 2);
-    giveUpHiRes();  // not between that write and start()
+    CHECK(track.output == hiResOutput && givenUp == 0 && emptyTracks == 0 && track.rebuilds == 2);
+    giveUpHiRes();  // not between that write and start(), however long the app waits
+    holderOf(&track)->stoppedAt -= kDrainMs + 1;
+    giveUpHiRes();
+    CHECK(track.rebuilds == 2 && track.output == hiResOutput);
     hookedStart(&track);
     CHECK(track.rebuilds == 2 && track.active);
     close(track);
+}
+
+void testWritesBeforePlaying() {
+    puts("audio written after a flush or a stop keeps its output until it plays or is flushed");
+    int16_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    for (bool flush : {true, false}) {
+        resetFakes();
+        FakeTrack track;
+        open(track);
+        hookedStart(&track);
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+        if (flush) {  // a seek while paused: the player fills the buffer again and waits. It never gave the output up
+            pauseTrack(track);
+            hookedFlush(&track);
+        } else {
+            hookedStop(&track);
+        }
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm));
+        holderOf(&track)->stoppedAt -= kDrainMs + 1;
+        giveUpHiRes();
+        CHECK(track.rebuilds == 0 && track.output == hiResOutput && track.strong == 1);
+        hookedStop(&track);  // already stopped: the buffer stays
+        holderOf(&track)->stoppedAt -= kDrainMs + 1;
+        giveUpHiRes();
+        CHECK(track.rebuilds == 0 && track.output == hiResOutput);
+        // Once it has played, it gives the output up like any paused track.
+        hookedStart(&track);
+        CHECK(track.active && track.rebuilds == 0 && track.output == hiResOutput);
+        pauseTrack(track);
+        giveUpHiRes();
+        CHECK(track.output == kMixer && track.rebuilds == 1 && givenUp == 1);
+        hookedStart(&track);
+        CHECK(track.output == hiResOutput && track.rebuilds == 2);
+        // Or once a flush has dropped the audio.
+        pauseTrack(track);
+        hookedFlush(&track);
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), true) == sizeof(pcm));
+        hookedFlush(&track);
+        holderOf(&track)->stoppedAt -= kDrainMs + 1;
+        giveUpHiRes();
+        CHECK(track.output == kMixer && track.rebuilds == 3);
+        close(track);
+    }
+    // Only that track stays: the app's other paused one moves.
+    resetFakes();
+    FakeTrack waiting, paused;
+    open(waiting);
+    open(paused);
+    hookedStart(&waiting);
+    hookedStart(&paused);
+    pauseTrack(waiting);
+    pauseTrack(paused);
+    hookedFlush(&waiting);
+    CHECK(hookedWrite(&waiting, pcm, sizeof(pcm), false) == sizeof(pcm));
+    holderOf(&waiting)->stoppedAt -= kDrainMs + 1;
+    giveUpHiRes();
+    CHECK(waiting.rebuilds == 0 && waiting.output == hiResOutput && paused.output == kMixer);
+    close(waiting);
+    close(paused);
+}
+
+void testOtherThreadsDuringStart() {
+    puts("a write, a stop or a flush from another thread during start() doesn't move the track");
+    static int16_t pcm[8] = {};
+    for (void (*during)(void *) : {+[](void *track) { hookedWrite(track, pcm, sizeof(pcm), true); }, hookedStop,
+                                   hookedFlush}) {
+        resetFakes();
+        static void (*call)(void *);
+        call = during;
+        FakeTrack track;
+        open(track);
+        holderOf(&track)->stoppedAt -= kOpenMs;
+        giveUpHiRes();
+        otherAppPlays = true;
+        origStart = [](void *started) {
+            call(started);
+            return fakeStart(started);
+        };
+        hookedStart(&track);
+        CHECK(track.active && track.rebuilds == 2 && emptyTracks == 0);
+        otherAppPlays = false;
+        CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && track.rebuilds == 2);
+        origStart = fakeStart;
+        close(track);
+    }
 }
 
 void testBusyOutputAfterFlush() {
@@ -884,12 +972,16 @@ void testRetryAfterWrites() {
     pauseTrack(track);
     hookedStart(&track);
     CHECK(track.output == hiResOutput && track.rebuilds == 4 && givenUp == 0);
-    // The writes went to the hi-res output, but the app doesn't play for a while and another app asks: the next start
-    // takes the output back.
+    // The writes went to the hi-res output, and the app doesn't play for a while: they stay there when another app
+    // asks, until a flush drops them. The next start then takes the output back.
     pauseTrack(track);
     giveUpHiRes();
     hookedFlush(&track);
     CHECK(hookedWrite(&track, pcm, sizeof(pcm), false) == sizeof(pcm) && track.output == hiResOutput);
+    holderOf(&track)->stoppedAt -= kDrainMs;
+    giveUpHiRes();
+    CHECK(track.output == hiResOutput && track.rebuilds == 6 && givenUp == 0);
+    hookedFlush(&track);
     holderOf(&track)->stoppedAt -= kDrainMs;
     giveUpHiRes();
     CHECK(track.output == kMixer && givenUp == 1);
@@ -1165,6 +1257,8 @@ int main() {
     testGiveUpWhilePlaying();
     testTakeBackLater();
     testWritesAfterGivingUp();
+    testWritesBeforePlaying();
+    testOtherThreadsDuringStart();
     testBusyOutputAfterFlush();
     testRetryAfterWrites();
     testRetryAtMixerRate();

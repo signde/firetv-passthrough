@@ -261,8 +261,11 @@ plays again, it takes the output back if no other app is playing on it. Otherwis
 plays through the mixer and tries again the next time it resumes.
 
 - A track that was opened but never played gives the output up too, once it has been
-  open for 5 seconds. If the app has already written audio to it, it keeps the output,
-  because that audio would be lost.
+  open for 5 seconds.
+- A track holding audio that the app has written but not played yet keeps the output,
+  because that audio would be lost. That can be a new track, or one the app refilled
+  after a stop or a seek while paused. It can give the output up once it has played, or
+  once the app flushes it.
 - A playing track keeps the output. So does a stopped one for 5 seconds, while it
   plays what it has buffered.
 - 5.1 and 7.1 PCM tracks, AAudio streams, Fire OS's own media player and tracks for
@@ -352,6 +355,10 @@ The following tests used PS7718.5826N and a Denon AVR-X3900H.
   gave the output up to another app's 48 kHz track, then played its whole file on it. Both
   apps matched after the fade-in and nothing was lost. A track that had been written to, and
   one opened 0.3 seconds earlier, kept the output. This was on a TV that takes 16-bit stereo.
+- Audio written after a flush and not played yet, also with `HIRES_HANDOFF=1`: a 44.1 kHz
+  Java track that waited 7 seconds kept the output when another app opened a 48 kHz track,
+  and then played every frame it had taken. The other app went through the mixer. An earlier
+  build lost those frames.
 - With `HIRES_HANDOFF=0`, the paused track kept the output and lost nothing, and the other
   app went through the mixer.
 - Mono: 16-bit at 44.1 and 96 kHz and float at 48 kHz (music) reached ALSA as the
