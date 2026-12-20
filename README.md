@@ -6,7 +6,7 @@ Dolby Digital, Dolby Digital Plus (including Atmos), and DTS-HD MA/DTS:X from ap
 send those formats. On supported Cube 3 builds, it also enables hardware Dolby Vision
 Profile 7 Full Enhancement Layer (FEL) playback in compatible players.
 
-[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Updates](#updates-on-cube-3) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
+[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Updates](#updates-on-cube-3) · [FAQ](#3rd-generation-fire-tv-cube-frequently-asked-questions) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
 
 **Use at your own risk. If it breaks, you keep both pieces.**
 
@@ -651,6 +651,65 @@ On Karat, Magisk overlays a copy of the device’s own audio utility to correct 
 crash on exit. The module uses the installed vendor audio libraries and player
 APKs. The FEL helpers are built from the included kernel-module sources. Frida
 runs on the device without ADB or a computer and captures no audio.
+
+## 3rd Generation Fire TV Cube Frequently Asked Questions
+
+**Note:** The latest available firmware and whether it is still rootable can change at any moment.
+As such, the safest approach to setting up any device is to proceed as if Amazon has already patched
+the firmware to prevent unlocking. This information was last updated 12/20/2026.
+
+<details>
+
+<summary>Can I buy a new, like-new, or used device if I want to unlock it?</summary>
+
+As of now, the latest Cube firmware available is PS7718, which can be unlocked.
+That could change at any moment, but Amazon manufactures this device in batches.
+The latest reported batch is shipping with PS7711, meaning any Cube you can purchase new is rootable.
+That will be true for used or refurbished devices as well until Amazon patches the firmware.
+Amazon's "like new" devices are essentially refurbished units or returns and are a good deal if available.
+
+</details>
+
+<details>
+
+<summary>What happens when Amazon patches the firmware?</summary>
+
+Devices that are already unlocked will stay that way, as the OTA updates are disabled.
+
+During the first setup of a new or reset device, it will try to apply a one-time forced update to the latest firmware.
+You can bypass this, however, by using one of several techniques noted [here](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/post-90725056). The safest approach is to use a method that blocks Amazon's update URLs.
+
+</details>
+
+<details>
+
+<summary>Will unlocking my device prevent future updates?</summary>
+
+The unlock process disables OTA updates. Using TWRP, you can flash newer firmware as documented
+[here](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/post-90725059).
+
+</details>
+
+<details>
+
+<summary>What is the best firmware version for Fire TV AV?</summary>
+
+Amazon does not publish change logs for firmware updates, so it's hard to know everything that has changed.
+There is no consensus on the best firmware version. Once the device is unlocked, most of the egregious restrictions Amazon has
+applied in newer versions can be reversed. I use the latest version (7.7.1.8) and the previous version (7.7.1.7) and have not observed any major issues.
+
+</details>
+
+<details>
+
+<summary>Why use this device when it only has 100 Mbps Ethernet?</summary>
+
+If you prefer a wired connection and high-bitrate remuxes over 100 Mbps are a concern,
+a USB Ethernet adapter can be used to achieve ~350 Mbps, which is over double what the current Ultra HD Blu-ray spec allows.
+USB adapters from popular brands using either the ASIX AX88179A or the Realtek RTL8153 chipset are known to work in both
+Fire OS and CoreELEC.
+
+</details>
 
 ## License
 
