@@ -534,7 +534,7 @@ themselves or to Dolby audio and Dolby Vision FEL.
 
 1. Set Fire OS audio to **Best Available** and enable passthrough in your player.
    In Nova, choose **system passthrough**.
-2. Install `firetv-av-v*.zip` in Magisk. You can install it over a previous
+2. Install `firetv-av-v*.zip` [in Magisk](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/#post-90725061). You can install it over a previous
    version. Your saved choices carry over. If you already use the PCM companion,
    install the matching companion update too.
 3. Reboot and wait about a minute before starting playback.
