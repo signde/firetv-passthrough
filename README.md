@@ -6,7 +6,7 @@ Dolby Digital, Dolby Digital Plus (including Atmos), and DTS-HD MA/DTS:X from ap
 send those formats. On supported Cube 3 builds, it also enables hardware Dolby Vision
 Profile 7 Full Enhancement Layer (FEL) playback in compatible players.
 
-[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
+[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Updates](#updates-on-cube-3) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
 
 **Use at your own risk. If it breaks, you keep both pieces.**
 
@@ -502,16 +502,23 @@ Karat supports audio passthrough only. The module handles it automatically and s
 
 ## Updates on Cube 3
 
-Install the first version with the updater through Magisk. After that, open
-**Fire TV AV → Updates → Check for updates**. This includes signed GitHub
-prereleases. Choose **What’s new** to read the notes. **Check when Fire TV AV
-opens** is off by default. It only checks when you open the app.
+For a first install or an upgrade from a version older than **v0.2.10**,
+[install the latest release through Magisk](#installation).
 
-**Install and restart** asks for confirmation. Leave the Cube powered on.
-Fire TV AV verifies the signed downloads, checks the firmware and asks Magisk
-to stage the main module and the matching native PCM companion if installed
-and enabled. Your settings carry over. Zygisk stays as configured. The Cube
-restarts after verification. Open Fire TV AV again to confirm the new version.
+If your Cube 3 already runs **v0.2.10 or later**, you can update from the app.
+
+1. Open **Fire TV AV → Updates → Check for updates**. The check includes
+   signed GitHub prereleases. Select **What’s new** to read the release notes.
+2. If an update is available, select **Install and restart** and confirm.
+   Leave the Cube powered on. Fire TV AV verifies the downloads and checks
+   your firmware before asking Magisk to install the update.
+3. After the Cube restarts, open **Fire TV AV → Updates** to confirm the new version.
+
+If the native PCM companion is installed and enabled, the app updates it
+along with the main module. Your settings and Zygisk configuration stay the same.
+
+**Check when Fire TV AV opens** is off by default. If enabled, it checks
+only when you open the app. You still confirm each installation.
 
 Finish other pending Magisk updates first. If the updater reports a problem
 with pending modules, check them in Magisk before restarting. Keep ADB access
@@ -522,6 +529,10 @@ Manual installation still works on both devices. Use Magisk on Stick 4K Max 2.
 
 Back up your setup first. Use a rooted device with Magisk and a supported firmware
 build.
+
+**Already running v0.2.10 or later on Cube 3?** You can [update in the app](#updates-on-cube-3).
+Use Magisk for first installs, upgrades from older versions and all Stick 4K Max 2
+updates. You can also use Magisk to update a Cube 3 manually.
 
 **A 5.1 speaker setup is fine.** Fire TV AV's system packer checks whether the
 receiver or TV/eARC chain reports support for eight-channel DTS-HD at 192 kHz
