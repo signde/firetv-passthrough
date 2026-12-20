@@ -19,7 +19,7 @@ version string. Runtime guards still check the exact reviewed kernel/sites.
 ```sh
 GAZELLE_WORK=/path/to/prepared/work ./build-video.sh
 python3 build.py --fetch-runtime
-python3 tests/package.py dist/firetv-av-v0.2.9.zip
+python3 tests/package.py dist/firetv-av-v0.2.10.zip
 ```
 
 After the first build, `python3 build.py` reuses the hash-verified Frida runtime.
@@ -48,10 +48,29 @@ in sync. Use the same version code in `settings-app/AndroidManifest.xml` and omi
 the `-experimental` suffix from the APK version name. Rebuild the [signed app](#fire-tv-av-app)
 before packaging. The main module includes the APK.
 
-Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.9.zip`
+Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.10.zip`
 to verify both ZIPs. Run `python3 tools/build_source_bundle.py` to refresh the
 Frida source and notices archive. Publish both module ZIPs, the Frida archive,
-all three SHA-256 files and the matching project source.
+all three SHA-256 files, the signed update manifest and the matching project source.
+
+### Sign the update feed
+
+Write plain-text TV release notes in `docs/update-notes.txt`. After building and testing the
+final archives, use JDK 17 and the app signing variables below from the repository root.
+
+```sh
+sh tools/sign-update.sh docs/update-notes.txt
+python3 tests/update.py
+```
+
+Attach `dist/firetv-av-update.txt` and both unmodified ZIPs to the same GitHub
+release under the exact tag `vX.Y.Z`. Publish only after all assets are present.
+Re-sign after any ZIP change. Increase both the numeric version and version code
+for each new release. The manifest covers the version, version code, both ZIP
+sizes and SHA-256 hashes, and notes. Its first line is the Base64 RSA signature
+over all following bytes. The app and the installed module independently verify
+it against the public key pinned in Release.java. Keep the signing key offline.
+A key change requires a trusted transition release or a manual install.
 
 The main ZIP includes the FEL helper source and persistent-payload integrity manifest.
 Keep private APK signing material outside this repository.

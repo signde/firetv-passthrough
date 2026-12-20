@@ -17,7 +17,7 @@ Download the module ZIPs from [Releases](https://github.com/signde/firetv-passth
 | File | Who needs it |
 | --- | --- |
 | `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm-over-hdmi) for float stereo and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
-| `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack apps](#zygisk-companion-for-audiotrack-apps). Requires Zygisk. |
+| `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack and OpenSL ES apps](#zygisk-companion-for-audiotrack-and-opensl-es-apps). Requires Zygisk. |
 
 For audio passthrough or Dolby Vision FEL, the main ZIP is all you need.
 You can leave Zygisk, native-rate PCM and the overlay off.
@@ -166,7 +166,7 @@ the original rate. Dolby and DTS bitstream passthrough work with this option off
 
 Native-rate PCM is **off by default**. In **Fire TV AV**, turn on **Native-rate PCM
 over HDMI** and reboot. Wait about a minute before starting playback. If you
-also want the [Zygisk companion](#zygisk-companion-for-audiotrack-apps), install
+also want the [Zygisk companion](#zygisk-companion-for-audiotrack-and-opensl-es-apps), install
 it and enable Zygisk before that reboot.
 
 To change the setting from a computer, run one of these commands followed by
@@ -234,15 +234,16 @@ This was checked on a Cube 3 in December 2026, and app updates can change it. To
 the output yourself, force-stop the paused player. A change of picture mode or an HDMI
 reconnect, such as turning on the receiver, frees it too.
 
-The companion can have the paused app give the output up, but only when another app
-needs it. Until then the paused app keeps it and resumes exactly where it was. This is
-off by default, because an app that gave the output up skips up to about a quarter of a
-second when it resumes: the audio it had already buffered is lost. To change it, open
-**Fire TV AV → Release when needed**, then reboot. The app shows this setting while
-native-rate PCM is on.
+Turn on **Release when needed** in Fire TV AV if you often switch from Wholphin Music,
+Spotify, VLC or VRT MAX to another player. The switch appears when **Native-rate PCM
+over HDMI** is on. It requires the matching Zygisk companion. Reboot after changing it.
 
-It's off by default, but strongly recommended to turn on if you use Wholphin Music, Spotify,
-VLC or VRT MAX. Otherwise they can keep the next app from playing at its native rate.
+A paused player keeps the output until another app needs it. If it gives up the output,
+it can skip up to about a quarter of a second when you resume playback. That’s why
+this setting defaults to off.
+
+A player that has queued audio for its next start keeps the output until it starts
+or clears its buffer. An empty track can give up the output even if it has never played.
 
 You can also run one of these commands and reboot.
 
@@ -499,11 +500,37 @@ Karat supports audio passthrough only. The module handles it automatically and s
 | 8.1.8.0 | RS8180.3729N, RS8180.3739N | Static review |
 | 8.1.8.2 | RS8182.3811N | Playback-tested |
 
+## Updates on Cube 3
+
+Install the first version with the updater through Magisk. After that, open
+**Fire TV AV → Updates → Check for updates**. This includes signed GitHub
+prereleases. Choose **What’s new** to read the notes. **Check when Fire TV AV
+opens** is off by default. It only checks when you open the app.
+
+**Install and restart** asks for confirmation. Leave the Cube powered on.
+Fire TV AV verifies the signed downloads, checks the firmware and asks Magisk
+to stage the main module and the matching native PCM companion if installed
+and enabled. Your settings carry over. Zygisk stays as configured. The Cube
+restarts after verification. Open Fire TV AV again to confirm the new version.
+
+Finish other pending Magisk updates first. If the updater reports a problem
+with pending modules, check them in Magisk before restarting. Keep ADB access
+available for recovery. The updater cannot repair a Cube that won't boot.
+Manual installation still works on both devices. Use Magisk on Stick 4K Max 2.
+
 ## Installation
 
 Back up your setup first. Use a rooted device with Magisk and a supported firmware
-build. For DTS-HD, the receiver or TV/eARC chain must advertise eight-channel DTS-HD
-at 192 kHz.
+build.
+
+**A 5.1 speaker setup is fine.** Fire TV AV's system packer checks whether the
+receiver or TV/eARC chain reports support for eight-channel DTS-HD at 192 kHz
+over HDMI. Your receiver can decode a 7.1 soundtrack and play it through your
+5.1 speakers. The soundtrack itself can be 5.1 at 48 kHz, too.
+
+If the HDMI chain doesn't report that capability, Fire TV AV leaves DTS-HD
+packing to Fire OS. This check doesn't apply to players that pack DTS-HD
+themselves or to Dolby audio and Dolby Vision FEL.
 
 1. Set Fire OS audio to **Best Available** and enable passthrough in your player.
    In Nova, choose **system passthrough**.

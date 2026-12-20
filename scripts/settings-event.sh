@@ -1,7 +1,11 @@
 #!/system/bin/sh
-[ "$3" = module-request ] || exit 0
 MODDIR=${0%/scripts/*}
 [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || exit 0
+case "$3" in
+    update-request) exec /data/adb/magisk/busybox sh "$MODDIR/scripts/update.sh" ;;
+    module-request) ;;
+    *) exit 0 ;;
+esac
 bridge=content://net.signde.firetvav.bridge
 request=$(/system/bin/content call --user 0 --uri "$bridge" --method request) || exit 1
 record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-]\{36\}:[a-z0-9]*\)}\]$/\1/p')
@@ -17,6 +21,19 @@ pq_init
 mvc_available=0
 if verify_video_device && [ -f "$MODDIR/video/mvc3d/$FEL_PROFILE/mvc3d.ko" ]; then mvc_available=1; fi
 companion=${MODDIR%/*}/firetv_native_pcm
+# A receipt exists only in the newly mounted module, never the old live one.
+if [ "$command" = status ] && [ -s "$MODDIR/updated-from-app" ]; then
+    receipt=$(cat "$MODDIR/updated-from-app")
+    code=${receipt%:*}
+    if grep -qx "versionCode=$code" "$MODDIR/module.prop" &&
+       cmp -s "$MODDIR/bin/FireTVAV.apk" /system/app/FireTVAV/FireTVAV.apk &&
+       { [ "$receipt" = "$code:single" ] ||
+         { grep -qx "versionCode=$code" "$companion/module.prop" &&
+           (cd "$companion" && sha256sum -c payload.sha256 >/dev/null 2>&1); }; }; then
+        /system/bin/content call --user 0 --uri "$bridge" --method installed --arg "$receipt" |
+            grep -q 'value=ok' && rm -f "$MODDIR/updated-from-app"
+    fi
+fi
 result=ok
 case "$command" in
     dnr?) pq_change DISABLE_DEBLOCKING "${command#dnr}" || result=failed ;;

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.10 (experimental)
+
+These changes apply to Fire TV Cube 3. The main module still works without Zygisk.
+
+- Adds **Updates** to Fire TV AV. Check signed GitHub prereleases from the Cube, review the changes and confirm installation and restart. The app includes the native PCM companion when it is installed and enabled. Optional checks when the app opens default to off.
+- Fixes a hang when Fire OS accepts only part of a write to the high-resolution PCM output.
+- The optional native-rate PCM companion now supports compatible OpenSL ES players, including 16-bit stereo and mono.
+- **Release when needed** lets a paused player give up the high-resolution output when another app needs it. This helps when switching between players that use different sample rates. A player that gives up the output can skip up to about a quarter of a second when it resumes. Audio queued for a delayed start stays protected.
+- To use this option, install both matching ZIPs, enable Zygisk, then turn on **Native-rate PCM over HDMI** and **Release when needed** in Fire TV AV. Reboot to apply. Both switches default to off.
+
+Thanks to [en6ads](https://github.com/en6ads) for the [PCM write fix](https://github.com/signde/firetv-passthrough/pull/9), [OpenSL ES support](https://github.com/signde/firetv-passthrough/pull/10) and [player handoff](https://github.com/signde/firetv-passthrough/pull/12).
+
 ## 0.2.9 (experimental)
 
 These changes are for Fire TV Cube 3. Both new options default to off. The main module still works without Zygisk.

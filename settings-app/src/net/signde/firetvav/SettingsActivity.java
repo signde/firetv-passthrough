@@ -16,13 +16,13 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, FILTERS = 11, RESET = 12;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, FILTERS = 11, RESET = 12, UPDATES = 13;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
         "overlay"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Picture filters", "Restore picture defaults"};
+        "Developer Tools audio overlay", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -33,6 +33,7 @@ public final class SettingsActivity extends Activity {
     private final boolean[] selected = new boolean[keys.length], available = new boolean[keys.length];
     private TextView title;
     private boolean picture;
+    private boolean announced;
     private final Handler handler = new Handler();
     private SharedPreferences prefs;
     private TextView feedback;
@@ -63,6 +64,7 @@ public final class SettingsActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = SettingsBridge.store(this);
+        Updates.init(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(0xff101713);
         LinearLayout page = new LinearLayout(this);
@@ -86,6 +88,11 @@ public final class SettingsActivity extends Activity {
             values[i] = text(19,LIME,true); row.addView(values[i]); style(i);
             row.setOnFocusChangeListener((v,f) -> style(index));
             row.setOnClickListener(v -> {
+                if (index == UPDATES) {
+                    startActivity(new android.content.Intent(this, UpdateActivity.class));
+                    return;
+                }
+                if (Updates.installing) return;
                 if (index == FILTERS) { page(true, 3); return; }
                 if (prefs.contains("request")) { retry(); return; }
                 showLatestState();
@@ -101,6 +108,23 @@ public final class SettingsActivity extends Activity {
         details[RESET].setText("Reset these four filters only");
         feedback = text(15, MUTED, false); feedback.setPadding(0,dp(8),0,0); page.addView(feedback);
         page(false, 0);
+        if (b == null && prefs.getBoolean("autoCheck", false)) Updates.check();
+    }
+    private void updateRow() {
+        String receipt = prefs.getString("installed", "");
+        String label = receipt.startsWith(Updates.current + ":") ? "Updated to " : "Installed ";
+        details[UPDATES].setText(label + Updates.installed + (receipt.endsWith(":pair") ?
+            " including native PCM" : "") + (Updates.message.isEmpty() ? "" : "   •   " + Updates.message));
+        values[UPDATES].setText(Updates.offer == null ? "›" : "New  ›");
+        boolean success = receipt.startsWith(Updates.current + ":");
+        if (ready && !announced && (success || Updates.offer != null)) {
+            announced = true;
+            String notice = success ? "Fire TV AV " + Updates.installed + " installed" +
+                (receipt.endsWith(":pair") ? " with the native PCM companion" : "") :
+                "Fire TV AV " + Updates.offer.version + " available. Open Updates to review.";
+            android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_LONG).show();
+            if (success) prefs.edit().remove("installed").apply();
+        }
     }
     private void page(boolean filters, int focus) {
         picture = filters;
@@ -216,6 +240,7 @@ public final class SettingsActivity extends Activity {
                 if (elapsed > 1500) retry();
             } else {
                 showLatestState();
+                updateRow();
                 long interval = lastState.endsWith(",starting") ? 4000 : 30000;
                 if (ready && lastState.startsWith("ok,") && SystemClock.elapsedRealtime() - started > interval)
                     send("status");
@@ -225,9 +250,11 @@ public final class SettingsActivity extends Activity {
     };
     @Override protected void onResume() {
         super.onResume();
+        Updates.listener = this::updateRow;
+        updateRow();
         started = SystemClock.elapsedRealtime();
         if (prefs.contains("request")) retry(); else send("status");
         refresh.run();
     }
-    @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onPause() { Updates.listener = null; handler.removeCallbacks(refresh); super.onPause(); }
 }

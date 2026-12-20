@@ -8,6 +8,9 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import java.io.FileNotFoundException;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -33,6 +36,37 @@ public final class SettingsBridge extends ContentProvider {
         wake(context);
     }
 
+    // One short-lived, single-use request. A restart cannot replay a previous confirmation.
+    private static String claim;
+    private static long expires;
+
+    static synchronized void install(Context context, String digest, boolean pair) throws IOException {
+        String token = UUID.randomUUID().toString();
+        claim = token + ":" + digest + (pair ? ":pair" : ":single");
+        expires = SystemClock.elapsedRealtime() + 15000;
+        Updates.token = token;
+        try (FileOutputStream out = new FileOutputStream(new File(context.getApplicationInfo().dataDir, "update-request"))) {
+            out.write(1);
+        } catch (IOException e) {
+            claim = null;
+            throw e;
+        }
+    }
+
+    private static synchronized String take() {
+        String value = claim;
+        claim = null;
+        return SystemClock.elapsedRealtime() <= expires ? value : null;
+    }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (Binder.getCallingUid() != 0 || !"r".equals(mode)) throw new SecurityException();
+        String name = uri.getLastPathSegment();
+        if (!"manifest".equals(name) && !"main.zip".equals(name) && !"pcm.zip".equals(name))
+            throw new FileNotFoundException();
+        return ParcelFileDescriptor.open(new File(getContext().getCacheDir(), name), ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
@@ -40,7 +74,16 @@ public final class SettingsBridge extends ContentProvider {
         SharedPreferences prefs = store(getContext());
         Bundle reply = new Bundle();
         String pending = prefs.getString("request", "");
-        if ("request".equals(method)) {
+        if ("claim".equals(method)) {
+            String value = take();
+            if (value != null) {
+                reply.putString("value", value);
+            }
+        } else if ("progress".equals(method) && arg != null && arg.startsWith(Updates.token + ":")) {
+            Updates.progress(arg.substring(arg.indexOf(':') + 1));
+        } else if ("installed".equals(method) && arg != null) {
+            if (prefs.edit().putString("installed", arg).commit()) reply.putString("value", "ok");
+        } else if ("request".equals(method)) {
             reply.putString("value", pending);
         } else if ("result".equals(method) && arg != null && !pending.isEmpty()
                 && arg.startsWith(pending.substring(0, pending.indexOf(':') + 1))) {
