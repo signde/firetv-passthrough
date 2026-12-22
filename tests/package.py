@@ -106,6 +106,7 @@ for name in ('scripts/hdr10.sh', 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/f
              'scripts/dvblack.sh', 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko'):
     assert name in manifest, name
 assert 'scripts/dv-levels.sh' in manifest
+assert b'dvl[01]|dvbars[01]|dvmenu[01]|dvcrop[01]|dvsix[01]' in files['scripts/settings-event.sh']
 assert 'video/dvlevels/ps7718/ftav_dvlevels.ko' in manifest
 assert b'/parameters/dim_cfg' not in files['scripts/chroma.sh']
 assert b'ENABLE_CHROMA_POSITION' in files['scripts/settings-event.sh']
