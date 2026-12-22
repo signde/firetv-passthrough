@@ -1,6 +1,6 @@
 id=firetv_passthrough
 name=Fire TV AV (Gazelle / Karat)
-version=0.2.10-experimental
-versionCode=30
+version=0.2.11-experimental
+versionCode=31
 author=signde
 description=Audio passthrough on Gazelle/Karat, plus a TrueHD microphone correction and hardware Dolby Vision FEL on supported Gazelle builds. Experimental.

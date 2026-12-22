@@ -6,7 +6,7 @@ Dolby Digital, Dolby Digital Plus (including Atmos), and DTS-HD MA/DTS:X from ap
 send those formats. On supported Cube 3 builds, it also enables hardware Dolby Vision
 Profile 7 Full Enhancement Layer (FEL) playback in compatible players.
 
-[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Updates](#updates-on-cube-3) · [FAQ](#3rd-generation-fire-tv-cube-frequently-asked-questions) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
+[Downloads](https://github.com/signde/firetv-passthrough/releases) · [Supported firmware](#supported-firmware) · [Installation](#installation) · [Updates](#updates-on-cube-3) · [FAQ](#fire-tv-cube-3rd-gen-frequently-asked-questions) · [Changelog](CHANGELOG.md) · [Discuss on XDA](https://xdaforums.com/t/mod-magisk-root-fireos-7-8-fire-tv-av-audio-passthrough-dolby-vision-fel.4804107/)
 
 **Use at your own risk. If it breaks, you keep both pieces.**
 
@@ -19,7 +19,7 @@ Download the module ZIPs from [Releases](https://github.com/signde/firetv-passth
 | `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm-over-hdmi) for float stereo and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
 | `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack and OpenSL ES apps](#zygisk-companion-for-audiotrack-and-opensl-es-apps). Requires Zygisk. |
 
-For audio passthrough or Dolby Vision FEL, the main ZIP is all you need.
+For audio passthrough, Dolby Vision FEL or the [4K chroma settings](#4k-chroma-settings), the main ZIP is all you need.
 You can leave Zygisk, native-rate PCM and the overlay off.
 
 ## Audio passthrough
@@ -96,8 +96,9 @@ and channel layout. The panel shows `N/A` when it cannot determine a bitrate.
 
 On Cube 3, open **Fire TV AV → Picture filters**. These choices affect
 players that use the Cube’s Amlogic video processing. The module leaves each
-filter alone until you change it. **Restore picture defaults** resets only these
-four choices. Restart playback after a reset.
+filter alone until you change it. **Restore picture defaults** resets all six
+picture options. Restart playback for the four filters below. Reboot if you
+changed either of the two 4K options.
 
 | Filter | Fire OS default on PS7718.5826N | What to look for |
 | --- | --- | --- |
@@ -114,6 +115,32 @@ doesn't continually rewrite them during playback.
 
 Thanks to [en6ads](https://xdaforums.com/posts/90854014/) for identifying and
 testing these controls in Wholphin.
+
+### 4K chroma settings
+
+These options require Fire TV AV v0.2.11 or later on a Cube 3 with
+[FEL support](#supported-firmware). Leave the FEL helper enabled even for HDR10
+and SDR. The chroma helper uses the same access permissions.
+
+Player support starts with [Wholphin FEL v1.1.2-fel.7](https://github.com/signde/Wholphin/releases),
+[Felo v0.3.0](https://github.com/signde/silo-android/releases),
+[Kodi FEL 22.0 RC2 experimental.3](https://github.com/signde/xbmc/releases)
+and [VLC FEL v0.1.2](https://github.com/signde/vlc-fel-android/releases).
+
+Both options default to off. Choose the options you want in **Picture filters**
+and reboot the Cube. Any player that implements the [chroma interface](docs/CHROMA-INTERFACE.md)
+can use it without root or registration. You can install a compatible player
+later without another reboot. FEL support alone does not enable these corrections.
+
+- **Vertical chroma position** follows the location specified in the video
+  stream. This includes the enhancement layer during Profile 7 FEL playback.
+- **Bypass deinterlacing for 4K** preserves fine color detail in progressive
+  SDR and HDR10 video. It also skips the deinterlacer’s noise reduction and
+  deblocking. Dolby Vision already bypasses that processing.
+
+These controls apply to unencrypted, progressive 4K 4:2:0 AVC and HEVC streams. They leave 1080p
+and interlaced video alone. Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11)
+for the investigation and test patterns.
 
 <details>
 <summary>Two temporary playback tests over ADB</summary>
@@ -652,7 +679,7 @@ crash on exit. The module uses the installed vendor audio libraries and player
 APKs. The FEL helpers are built from the included kernel-module sources. Frida
 runs on the device without ADB or a computer and captures no audio.
 
-## 3rd Generation Fire TV Cube Frequently Asked Questions
+## Fire TV Cube (3rd gen) Frequently Asked Questions
 
 **Note:** The latest available firmware and whether it is still rootable can change at any moment.
 As such, the safest approach to setting up any device is to proceed as if Amazon has already patched

@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -40,7 +40,10 @@ case "$command" in
     nr?) pq_change ENABLE_TEMPORAL_NR "${command#nr}" || result=failed ;;
     sharp?) pq_change ENABLE_SHARPENING "${command#sharp}" || result=failed ;;
     edge?) pq_change DISABLE_EDGE_SMOOTHING "${command#edge}" || result=failed ;;
+    chroma?) sed -i "s/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=${command#chroma}/" "$MODDIR/config.sh" || result=failed ;;
+    skipdi?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=${command#skipdi}/" "$MODDIR/config.sh" || result=failed ;;
     defaults)
+        sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' "$MODDIR/config.sh" || result=failed
         for key in $pq_options; do
             pq_change "$key" 0 || result=failed
         done ;;
@@ -142,4 +145,19 @@ if [ "$ENABLE_AUDIO_OVERLAY" = 1 ]; then
     case "$overlay" in waiting|starting|active|failed) ;; *) overlay=unavailable ;; esac
 fi
 state="$state,$ENABLE_AUDIO_OVERLAY,$overlay"
+chroma=unavailable
+bypass=unavailable
+if [ "$pq_supported" = 1 ] && [ "$ENABLE_FEL" = 1 ] && [ -f "$MODDIR/video/chroma/$FEL_PROFILE/ftav_chroma.ko" ]; then
+    chroma=0
+    bypass=0
+    if [ -c /dev/ftav_chroma ] && [ "$(stat -c %a /dev/ftav_chroma)" = 222 ]; then
+        case "$(cat /sys/module/ftav_chroma/parameters/options)" in
+            1) chroma=1 ;; 2) bypass=1 ;; 3) chroma=1; bypass=1 ;;
+        esac
+    elif [ -f "$MODDIR/video/chroma.failed" ]; then
+        chroma=failed
+        bypass=failed
+    fi
+fi
+state="$state,$ENABLE_CHROMA_POSITION,$chroma,$ENABLE_PROGRESSIVE_BYPASS,$bypass"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

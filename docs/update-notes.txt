@@ -1,7 +1,7 @@
-Check for updates directly in Fire TV AV. If you use the native PCM companion, the app updates both modules together.
+Two optional 4K picture settings for Cube 3. Compatible players can follow the video’s chroma position and preserve more color detail in progressive HDR10 and SDR.
 
-Native-rate PCM handles partial writes and supports more music players through the optional companion.
+Both options are off by default. Update your player, choose the options in Picture filters and reboot. Bypassing deinterlacing also skips its noise reduction and deblocking.
 
-Enable Release when needed to let another app take over the audio output while a player is paused. The paused player may skip up to a quarter second when it resumes.
+Thanks to en6ads for the research and test patterns.
 
 Experimental. Use at your own risk. If it breaks, you keep both pieces.

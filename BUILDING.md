@@ -1,6 +1,6 @@
 # Maintainer build notes
 
-`build-video.sh` rebuilds the eleven Gazelle FEL kernel helper variants. `build.py` assembles both installable ZIPs and verifies that the
+`build-video.sh` rebuilds the FEL and chroma helpers for all eleven Gazelle kernel profiles. `build.py` assembles both installable ZIPs and verifies that the
 video sources and generated payloads still match. Run both after a video change.
 
 ## FEL prerequisites
@@ -19,7 +19,7 @@ version string. Runtime guards still check the exact reviewed kernel/sites.
 ```sh
 GAZELLE_WORK=/path/to/prepared/work ./build-video.sh
 python3 build.py --fetch-runtime
-python3 tests/package.py dist/firetv-av-v0.2.10.zip
+python3 tests/package.py dist/firetv-av-v0.2.11.zip
 ```
 
 After the first build, `python3 build.py` reuses the hash-verified Frida runtime.
@@ -48,7 +48,7 @@ in sync. Use the same version code in `settings-app/AndroidManifest.xml` and omi
 the `-experimental` suffix from the APK version name. Rebuild the [signed app](#fire-tv-av-app)
 before packaging. The main module includes the APK.
 
-Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.10.zip`
+Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.11.zip`
 to verify both ZIPs. Run `python3 tools/build_source_bundle.py` to refresh the
 Frida source and notices archive. Publish both module ZIPs, the Frida archive,
 all three SHA-256 files, the signed update manifest and the matching project source.

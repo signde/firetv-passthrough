@@ -10,6 +10,12 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
     . "$MODDIR/scripts/picture.sh"
     pq_init
     pq_boot
+    rm -f "$MODDIR/video/chroma.failed"
+    if [ "$ENABLE_CHROMA_POSITION" = 1 ] || [ "$ENABLE_PROGRESSIVE_BYPASS" = 1 ]; then
+        (
+            sh "$MODDIR/scripts/chroma.sh" "$MODDIR" || touch "$MODDIR/video/chroma.failed"
+        ) > "$MODDIR/video/chroma.log" 2>&1 &
+    fi
 )
 [ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
 if grep -qx 'ENABLE_AUDIO_OVERLAY=1' "$MODDIR/config.sh"; then

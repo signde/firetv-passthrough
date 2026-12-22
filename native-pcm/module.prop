@@ -1,6 +1,6 @@
 id=firetv_native_pcm
 name=Fire TV AV native-rate PCM (Zygisk companion)
-version=0.2.10-experimental
-versionCode=30
+version=0.2.11-experimental
+versionCode=31
 author=signde
 description=Cube 3: opens Java AudioTrack and OpenSL ES apps' 16-bit stereo and mono media tracks as float, so they take Fire OS's hi-res path when Native-rate PCM over HDMI is on in Fire TV AV. Needs Zygisk. Experimental.

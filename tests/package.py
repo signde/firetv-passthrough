@@ -14,7 +14,8 @@ assert b'SKIPMOUNT=true' not in files['customize.sh']
 assert b'id=firetv_passthrough\n' in files['module.prop']
 manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
-for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING'):
+for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING',
+            b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS'):
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Native-rate PCM is off by default and kept across updates.
 assert b'\nENABLE_NATIVE_RATE_PCM=0\n' in files['config.sh'] and b'ENABLE_NATIVE_RATE_PCM' in files['customize.sh']
@@ -94,6 +95,18 @@ for line in files['src/overlay/build.sha256'].decode().splitlines():
     digest, name = line.split()
     assert name in manifest and hashlib.sha256(files[name]).hexdigest() == digest, name
 assert 'scripts/picture.sh' in manifest
+assert 'scripts/chroma.sh' in manifest
+assert 'docs/CHROMA-INTERFACE.md' in manifest
+assert b'pm list packages' not in files['scripts/chroma.sh']
+assert b'chmod 222 "$node"' in files['scripts/chroma.sh']
+assert b'__ratelimit(&starts)' in files['src/chroma/ftav_chroma.c']
+assert 'src/chroma/ftav_chroma.c' in manifest
+assert b'/parameters/dim_cfg' not in files['scripts/chroma.sh']
+assert b'ENABLE_CHROMA_POSITION' in files['scripts/settings-event.sh']
+assert b'ENABLE_PROGRESSIVE_BYPASS' in files['scripts/settings-event.sh']
+for name in manifest:
+    if name.startswith('video/fel/') and name.endswith('/dvfel.ko'):
+        assert name.replace('/fel/', '/chroma/').replace('dvfel.ko', 'ftav_chroma.ko') in manifest
 assert b'pq_boot' in files['scripts/settings-watch.sh']
 assert b'nr_debug' not in files['scripts/picture.sh']
 assert b'/amvecm/reg' not in files['scripts/picture.sh']

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.11 (experimental)
+
+- Adds **Vertical chroma position** and **Bypass deinterlacing for 4K** under **Picture filters** on Cube 3. Both default to off and require a reboot and a compatible player. The first follows the video’s chroma placement. The second avoids a loss of color detail in progressive 4K SDR and HDR10 playback.
+- Includes the [Cube 3 FAQ](README.md#fire-tv-cube-3rd-gen-frequently-asked-questions) and updated installation and upgrade instructions. Thanks to [dav-hofmann](https://github.com/signde/firetv-passthrough/pull/13) for the installation guide link.
+- Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11) for the research and test clips.
+
 ## 0.2.10 (experimental)
 
 These changes apply to Fire TV Cube 3. The main module still works without Zygisk.

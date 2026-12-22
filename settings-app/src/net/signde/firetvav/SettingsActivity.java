@@ -16,13 +16,13 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, FILTERS = 11, RESET = 12, UPDATES = 13;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12, FILTERS = 13, RESET = 14, UPDATES = 15;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay"};
+        "overlay", "chroma", "skipdi"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Picture filters", "Restore picture defaults", "Updates"};
+        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -42,8 +42,8 @@ public final class SettingsActivity extends Activity {
     private String lastState = "";
 
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
-    // Rows on the Picture filters page: the four filters and Restore picture defaults.
-    private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == RESET; }
+    // Rows on the Picture filters page: filters, player options and reset.
+    private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == BYPASS || i == RESET; }
     // Options of native-rate PCM, drawn under it and shown only while that is on.
     private static boolean pcmOption(int i) { return i == MONO || i == HANDOFF; }
     private TextView text(int size, int color, boolean bold) {
@@ -103,9 +103,9 @@ public final class SettingsActivity extends Activity {
                 else send("status");
             });
         }
-        details[FILTERS].setText("Adjust noise reduction and upscaling for all players");
+        details[FILTERS].setText("Adjust noise reduction, upscaling and chroma position");
         values[FILTERS].setText("›");
-        details[RESET].setText("Reset these four filters only");
+        details[RESET].setText("Reset all six picture options. Reboot to apply player options.");
         feedback = text(15, MUTED, false); feedback.setPadding(0,dp(8),0,0); page.addView(feedback);
         page(false, 0);
         if (b == null && prefs.getBoolean("autoCheck", false)) Updates.check();
@@ -215,6 +215,15 @@ public final class SettingsActivity extends Activity {
             }
             values[i].setText(label);
             details[i].setText(hint);
+        }
+        for (int i = CHROMA; i <= BYPASS; i++) {
+            if (selected[i]) overrides++;
+            String actual = s[2+i*2];
+            details[i].setText(!available[i] ? "Requires a supported Cube 3 and the FEL helper" :
+                actual.equals("failed") && selected[i] ? "Chroma helper failed to start. Check the module log." :
+                !actual.equals(s[1+i*2]) && !actual.equals("failed") ? "Reboot to apply" :
+                i == CHROMA ? "Experimental. Follow the video’s chroma placement in compatible players." :
+                "Experimental. Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
         }
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
