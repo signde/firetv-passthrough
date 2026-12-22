@@ -24,6 +24,9 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
     if [ "$ENABLE_DV_BLACK_LEVEL" = 1 ]; then
         sh "$MODDIR/scripts/dvblack.sh" "$MODDIR" > "$MODDIR/video/dvblack.log" 2>&1 || touch "$MODDIR/video/dvblack.failed"
     fi
+    if [ "$ENABLE_DV_FILM_LEVELS" = 1 ]; then
+        sh "$MODDIR/scripts/dv-levels.sh" "$MODDIR" > "$MODDIR/video/dv-levels.log" 2>&1
+    fi
 )
 [ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
 if grep -qx 'ENABLE_AUDIO_OVERLAY=1' "$MODDIR/config.sh"; then

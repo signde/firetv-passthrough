@@ -15,7 +15,8 @@ assert b'id=firetv_passthrough\n' in files['module.prop']
 manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
 for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING',
-            b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS', b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_DV_BLACK_LEVEL'):
+            b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS', b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_DV_BLACK_LEVEL',
+            b'ENABLE_DV_FILM_LEVELS', b'ENABLE_DV_LEVEL6'):
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Native-rate PCM is off by default and kept across updates.
 assert b'\nENABLE_NATIVE_RATE_PCM=0\n' in files['config.sh'] and b'ENABLE_NATIVE_RATE_PCM' in files['customize.sh']
@@ -104,6 +105,8 @@ assert 'src/chroma/ftav_chroma.c' in manifest
 for name in ('scripts/hdr10.sh', 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko',
              'scripts/dvblack.sh', 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko'):
     assert name in manifest, name
+assert 'scripts/dv-levels.sh' in manifest
+assert 'video/dvlevels/ps7718/ftav_dvlevels.ko' in manifest
 assert b'/parameters/dim_cfg' not in files['scripts/chroma.sh']
 assert b'ENABLE_CHROMA_POSITION' in files['scripts/settings-event.sh']
 assert b'ENABLE_PROGRESSIVE_BYPASS' in files['scripts/settings-event.sh']

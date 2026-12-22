@@ -34,3 +34,12 @@ ENABLE_FULL_HDR10_DEPTH=0
 # PS7718 only. 1: correct display-led Dolby Vision, which leaves the Cube slightly too dark, mostly near
 # black. Change in Fire TV AV (Correct Dolby Vision brightness), or here and reboot.
 ENABLE_DV_BLACK_LEVEL=0
+# Experimental, PS7718 only. 1: send the film's own Dolby Vision levels and trims to the TV. Fire OS leaves
+# some out. Applies when the TV does the Dolby Vision processing (TV-led). Reboot after changing.
+ENABLE_DV_FILM_LEVELS=0
+# With the above: level 5 tells the TV where the black bars are. 0: send zeros instead.
+ENABLE_DV_LEVEL5=1
+# Set level 5 to 0 while a menu or subtitle is on screen, so the TV can show them in the black bars.
+ENABLE_DV_LEVEL5_MENU_ZERO=1
+# 1: send level 6 (the film's HDR10 brightness values) too. p3i's CoreELEC leaves it out.
+ENABLE_DV_LEVEL6=0
