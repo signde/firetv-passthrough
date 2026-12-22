@@ -16,13 +16,17 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12, FILTERS = 13, RESET = 14, UPDATES = 15;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
+        LEVELS = 13, LEVEL5 = 14, LEVEL5_MENU = 15, LEVEL5_CROPPED = 16, LEVEL6 = 17, FILTERS = 18, RESET = 19, UPDATES = 20;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi"};
+        "overlay", "chroma", "skipdi", "dvl", "dvbars", "dvmenu", "dvcrop", "dvsix"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K", "Picture filters", "Restore picture defaults", "Updates"};
+        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
+        "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus and subtitles",
+        "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
+        "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -44,8 +48,12 @@ public final class SettingsActivity extends Activity {
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
     // Rows on the Picture filters page: filters, player options and reset.
     private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == BYPASS || i == RESET; }
-    // Options of native-rate PCM, drawn under it and shown only while that is on.
-    private static boolean pcmOption(int i) { return i == MONO || i == HANDOFF; }
+    // The setting an option belongs to, or -1. It is drawn under that and shown only while that is on.
+    private static int parent(int i) {
+        return i == MONO || i == HANDOFF ? PCM : i == LEVEL5_MENU ? LEVEL5 :
+            i == LEVEL5 || i == LEVEL5_CROPPED || i == LEVEL6 ? LEVELS : -1;
+    }
+    private static int depth(int i) { return parent(i) < 0 ? 0 : 1 + depth(parent(i)); }
     private TextView text(int size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setTextSize(size); t.setTextColor(color);
@@ -77,9 +85,9 @@ public final class SettingsActivity extends Activity {
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : filterRow(i) || pcmOption(i) ? 72 : 76));
-            box.topMargin = dp(pcmOption(i) ? 4 : 8);
-            if (pcmOption(i)) box.leftMargin = dp(40);
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : filterRow(i) || depth(i) > 0 ? 72 : 76));
+            box.topMargin = dp(depth(i) > 0 ? 4 : 8);
+            box.leftMargin = dp(40 * depth(i));
             page.addView(row, box);
             LinearLayout words = new LinearLayout(this); words.setOrientation(LinearLayout.VERTICAL);
             row.addView(words, new LinearLayout.LayoutParams(0,-2,1));
@@ -133,11 +141,16 @@ public final class SettingsActivity extends Activity {
         rows[focus].requestFocus();
     }
     private boolean shown(int i) {
-        return filterRow(i) == picture && (!pcmOption(i) || available[PCM] && selected[PCM]);
+        int p = parent(i);
+        return filterRow(i) == picture && (p < 0 || available[p] && selected[p] && shown(p));
     }
     private void showRows() {
         for (int i = 0; i < rows.length; i++) {
-            if (pcmOption(i) && !shown(i) && rows[i].isFocused()) rows[PCM].requestFocus();
+            if (parent(i) >= 0 && !shown(i) && rows[i].isFocused()) {
+                int p = parent(i);
+                while (!shown(p)) p = parent(p);
+                rows[p].requestFocus();
+            }
             rows[i].setVisibility(shown(i) ? View.VISIBLE : View.GONE);
         }
     }
@@ -222,9 +235,22 @@ public final class SettingsActivity extends Activity {
             details[i].setText(!available[i] ? "Requires a supported Cube 3 and the FEL helper" :
                 actual.equals("failed") && selected[i] ? "Chroma helper failed to start. Check the module log." :
                 !actual.equals(s[1+i*2]) && !actual.equals("failed") ? "Reboot to apply" :
-                i == CHROMA ? "Experimental. Follow the video’s chroma placement in compatible players." :
-                "Experimental. Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
+                i == CHROMA ? "Follow the video’s chroma placement in compatible players." :
+                "Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
         }
+        String levels = s[2+LEVELS*2];
+        details[LEVELS].setText(!available[LEVELS] ? "Unavailable on this Fire OS build" :
+            levels.equals("failed") && selected[LEVELS] ? "Helper failed to start. Check the module log." :
+            "Stops Fire OS from stripping DV levels before sending to the display");
+        details[LEVEL5].setText(selected[LEVEL5] ? "Tells the display where the picture ends and the film’s black bars begin" :
+            "Sends zeros instead of the film’s black bars");
+        details[LEVEL5_MENU].setText(selected[LEVEL5_MENU] ? "The display can show them in the black bars" :
+            "They may not show in the black bars");
+        details[LEVEL5_CROPPED].setText(selected[LEVEL5_CROPPED] ?
+            "Keeps the added black bars dark. Turn off if your display crops or shifts the picture." :
+            "Leaves out the black bars added around cropped video");
+        details[LEVEL6].setText(selected[LEVEL6] ? "Sends the film’s HDR10 brightness values too" :
+            "Leaves out the film’s HDR10 brightness values");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;

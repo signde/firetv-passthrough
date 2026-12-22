@@ -102,6 +102,7 @@ assert b'chmod 222 "$node"' in files['scripts/chroma.sh']
 assert b'__ratelimit(&starts)' in files['src/chroma/ftav_chroma.c']
 assert 'src/chroma/ftav_chroma.c' in manifest
 assert 'scripts/dv-levels.sh' in manifest
+assert b'dvl[01]|dvbars[01]|dvmenu[01]|dvcrop[01]|dvsix[01]' in files['scripts/settings-event.sh']
 assert 'video/dvlevels/ps7718/ftav_dvlevels.ko' in manifest
 assert b'/parameters/dim_cfg' not in files['scripts/chroma.sh']
 assert b'ENABLE_CHROMA_POSITION' in files['scripts/settings-event.sh']

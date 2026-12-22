@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvcrop[01]|dvsix[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -35,6 +35,12 @@ if [ "$command" = status ] && [ -s "$MODDIR/updated-from-app" ]; then
     fi
 fi
 result=ok
+# The Dolby Vision levels helper takes its options while it runs.
+dv_live=/sys/module/ftav_dvlevels/parameters
+dv_set() {
+    sed -i "s/^$1=.*/$1=$3/" "$MODDIR/config.sh" || return 1
+    [ ! -d "$dv_live" ] || echo "$3" > "$dv_live/$2"
+}
 case "$command" in
     dnr?) pq_change DISABLE_DEBLOCKING "${command#dnr}" || result=failed ;;
     nr?) pq_change ENABLE_TEMPORAL_NR "${command#nr}" || result=failed ;;
@@ -42,6 +48,19 @@ case "$command" in
     edge?) pq_change DISABLE_EDGE_SMOOTHING "${command#edge}" || result=failed ;;
     chroma?) sed -i "s/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=${command#chroma}/" "$MODDIR/config.sh" || result=failed ;;
     skipdi?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=${command#skipdi}/" "$MODDIR/config.sh" || result=failed ;;
+    dvl?)
+        dv_set ENABLE_DV_FILM_LEVELS enabled "${command#dvl}" || result=failed
+        if [ "$command" = dvl1 ] && [ ! -d "$dv_live" ]; then
+            rm -f "$MODDIR/video/dv-levels.failed"
+            if ! sh "$MODDIR/scripts/dv-levels.sh" "$MODDIR" > "$MODDIR/video/dv-levels.log" 2>&1; then
+                touch "$MODDIR/video/dv-levels.failed"
+                result=failed
+            fi
+        fi ;;
+    dvbars?) dv_set ENABLE_DV_LEVEL5 level5 "${command#dvbars}" || result=failed ;;
+    dvmenu?) dv_set ENABLE_DV_LEVEL5_MENU_ZERO level5_osd "${command#dvmenu}" || result=failed ;;
+    dvcrop?) dv_set ENABLE_DV_LEVEL5_CROPPED level5_cropped "${command#dvcrop}" || result=failed ;;
+    dvsix?) dv_set ENABLE_DV_LEVEL6 level6 "${command#dvsix}" || result=failed ;;
     defaults)
         sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' "$MODDIR/config.sh" || result=failed
         for key in $pq_options; do
@@ -160,4 +179,18 @@ if [ "$pq_supported" = 1 ] && [ "$ENABLE_FEL" = 1 ] && [ -f "$MODDIR/video/chrom
     fi
 fi
 state="$state,$ENABLE_CHROMA_POSITION,$chroma,$ENABLE_PROGRESSIVE_BYPASS,$bypass"
+# Dolby Vision levels: 1 while the helper is at work. Its options follow the saved choice.
+levels=unavailable
+if verify_video_device && [ -f "$MODDIR/video/dvlevels/$FEL_PROFILE/ftav_dvlevels.ko" ]; then
+    levels=0
+    if [ -d "$dv_live" ]; then
+        [ "$(cat "$dv_live/enabled")" != Y ] || levels=1
+    elif [ -f "$MODDIR/video/dv-levels.failed" ]; then
+        levels=failed
+    fi
+fi
+option=$levels
+[ "$levels" = unavailable ] || option=saved
+state="$state,${ENABLE_DV_FILM_LEVELS:-0},$levels,${ENABLE_DV_LEVEL5:-1},$option"
+state="$state,${ENABLE_DV_LEVEL5_MENU_ZERO:-1},$option,${ENABLE_DV_LEVEL5_CROPPED:-1},$option,${ENABLE_DV_LEVEL6:-0},$option"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

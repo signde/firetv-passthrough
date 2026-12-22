@@ -15,6 +15,7 @@
 #include <linux/kprobes.h>
 #include <linux/kallsyms.h>
 #include <linux/uaccess.h>
+#include <linux/timekeeping.h>
 #include <linux/amlogic/media/vfm/vframe.h>
 #include <linux/amlogic/media/vpu/vpu.h>
 #include <linux/amlogic/media/amdolbyvision/dolby_vision.h>
@@ -30,13 +31,18 @@ MODULE_PARM_DESC(level5, "Send the film's level 5 (0: zeros)");
 static bool level5_osd = true;
 module_param(level5_osd, bool, 0600);
 MODULE_PARM_DESC(level5_osd, "Set level 5 to 0 while a menu or subtitle is on screen");
+static bool level5_cropped = true;
+module_param(level5_cropped, bool, 0600);
+MODULE_PARM_DESC(level5_cropped, "Add the bars around cropped video to level 5");
 static bool level6;
 module_param(level6, bool, 0600);
 MODULE_PARM_DESC(level6, "Send level 6 too");
 
-static unsigned long done, bars_sent, kept_other, kept_stock, kept_film, kept_size;
+static unsigned long done, bars_sent, zoomed, added_alone, kept_other, kept_stock, kept_film, kept_size;
 module_param(done, ulong, 0400);
 module_param(bars_sent, ulong, 0400);
+module_param(zoomed, ulong, 0400);
+module_param(added_alone, ulong, 0400);
 module_param(kept_other, ulong, 0400);
 module_param(kept_stock, ulong, 0400);
 module_param(kept_film, ulong, 0400);
@@ -44,24 +50,19 @@ module_param(kept_size, ulong, 0400);
 
 static u8 tmp[DV_MAX];
 static DEFINE_RAW_SPINLOCK(tmp_lock);
-static bool whole;	/* not cropped, over the whole screen */
-
-/* The composer leaves the axis empty for a frame it does not place itself. */
-static bool whole_picture(const struct vframe_s *vf)
-{
-	u32 w = vf->axis[2] + 1 - vf->axis[0], h = vf->axis[3] + 1 - vf->axis[1];
-
-	if (vf->crop[0] || vf->crop[1] || vf->crop[2] || vf->crop[3] ||
-	    vf->axis[0] || vf->axis[1])
-		return false;
-	return (!vf->axis[2] && !vf->axis[3]) || (w >= 1920 && w * 9 == h * 16);
-}
+static struct dv_watch watch;	/* under tmp_lock */
+static int axis[4], crop[4];	/* of the frame on its way to the library */
 
 static int before_frame(struct kprobe *kp, struct pt_regs *r)
 {
 	const struct vframe_s *vf = (void *)r->regs[0];
 
-	whole = vf && whole_picture(vf);
+	if (vf) {
+		memcpy(axis, vf->axis, sizeof(axis));
+		memcpy(crop, vf->crop, sizeof(crop));
+	} else {
+		crop[0] = -1;	/* not known: does not fit */
+	}
 	return 0;
 }
 
@@ -90,20 +91,26 @@ static int after_library(struct kretprobe_instance *ri, struct pt_regs *r)
 	    s->set_priority != V_PRIORITY)
 		goto other;
 
+	rules.level5 = READ_ONCE(level5);
 	/* The driver passes 0 for both while the menu layer is off. */
-	rules.bars = READ_ONCE(level5) && whole &&
-		film->video_width * s->vout_height == film->video_height * s->vout_width &&
-		(!READ_ONCE(level5_osd) || (!s->set_graphic_min_lum && !s->set_graphic_max_lum));
+	rules.hide = READ_ONCE(level5_osd) && (s->set_graphic_min_lum || s->set_graphic_max_lum);
+	rules.cropped = READ_ONCE(level5_cropped);
+	rules.fits = dv_fits(axis, crop, film->video_width, film->video_height);
 	rules.level6 = READ_ONCE(level6);
-	rules.film_height = film->video_height;
-	rules.out_height = s->vout_height;
+	rules.w = film->video_width;
+	rules.h = film->video_height;
+	rules.out_w = s->vout_width;
+	rules.out_h = s->vout_height;
+	rules.ms = ktime_get_mono_fast_ns() / NSEC_PER_MSEC;
 
 	raw_spin_lock_irqsave(&tmp_lock, flags);
 	switch (dv_film_levels(s->md_reg3.raw_metadata, &s->md_reg3.size,
-			       (u8 *)film->in_md, film->in_md_size, &rules, tmp)) {
+			       (u8 *)film->in_md, film->in_md_size, &rules, &watch, tmp)) {
 	case DV_DONE:
 		done++;
-		bars_sent += rules.bars;
+		bars_sent += rules.level5 && !rules.hide && rules.fits;
+		zoomed += !rules.fits;
+		added_alone = watch.replace;
 		break;
 	case DV_BAD_STOCK:
 		kept_stock++;
@@ -152,6 +159,8 @@ static int __init dvlevels_init(void)
 	/* The layout the library was built with (its own debug information). */
 	BUILD_BUG_ON(sizeof(struct m_dovi_setting_s) != 0x4f58);
 	BUILD_BUG_ON(sizeof(struct private_info_s) != 0x68);
+	BUILD_BUG_ON(offsetof(struct vframe_s, axis) != 1352);	/* seen in the PS7718 kernel */
+	BUILD_BUG_ON(offsetof(struct vframe_s, crop) != 1368);
 	BUILD_BUG_ON(offsetof(struct m_dovi_setting_s, pri_input) != 0x8);
 	BUILD_BUG_ON(offsetof(struct m_dovi_setting_s, dst_format) != 0x58);
 	BUILD_BUG_ON(offsetof(struct m_dovi_setting_s, input) != 0x60);

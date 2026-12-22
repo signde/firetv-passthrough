@@ -7,6 +7,7 @@ Utility patching, payload hashes, migration and supervisor scripts are real.
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -289,10 +290,13 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.assertEqual(prop, '0')
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
-               zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None):
+               zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
+               levels=None, saved=()):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
-        runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting."""
+        runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. levels: the
+        Dolby Vision levels helper, 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on';
+        self.levels has its pairs. saved: lines of config.sh."""
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
         modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
@@ -302,7 +306,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         script = (ROOT/'scripts/settings-event.sh').read_text()
         for device_path, stub in (('/system/bin/content', stubs/'content'), ('/data/adb/magisk/magisk', stubs/'magisk'),
                                   ('/dev/firetv_dtshd', state), ('/dev/firetv-av-ssm.state', base/'overlay'),
-                                  ('/data/adb/magisk/busybox', stubs/'busybox')):
+                                  ('/data/adb/magisk/busybox', stubs/'busybox'),
+                                  ('/sys/module/ftav_dvlevels/parameters', base/'levels')):
             assert device_path in script, device_path
             script = script.replace(device_path, str(stub))
         (ftav/'scripts/settings-event.sh').write_text(script)
@@ -310,9 +315,28 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         if overlay is not None:
             config = config.replace('ENABLE_AUDIO_OVERLAY=0', 'ENABLE_AUDIO_OVERLAY=1')
             (base/'overlay').write_text(overlay)
+        for line in saved:
+            key = line.split('=')[0]
+            self.assertEqual(len(re.findall(rf'(?m)^{key}=.*$', config)), 1, key)
+            config = re.sub(rf'(?m)^{key}=.*$', line, config)
         (ftav/'config.sh').write_text(config)
         (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
-        (ftav/'video/verify-device.sh').write_text('verify_video_device() { return 1; }\n')
+        (ftav/'video/verify-device.sh').write_text(
+            'verify_video_device() { return 1; }\n' if levels is None else
+            'verify_video_device() { FEL_PROFILE=test; return 0; }\n')
+        self.parameters = base/'levels'
+        if levels is not None:
+            (ftav/'video/dvlevels/test').mkdir(parents=True)
+            (ftav/'video/dvlevels/test/ftav_dvlevels.ko').touch()
+            (ftav/'scripts/dv-levels.sh').write_text(
+                '. "$1/config.sh"\n[ "$ENABLE_DV_FILM_LEVELS" = 1 ] || exit 0\n' +
+                ('exit 1\n' if levels == 'broken' else 'mkdir "$BASE/levels"\necho Y > "$BASE/levels/enabled"\n'))
+            if levels == 'failed':
+                (ftav/'video/dv-levels.failed').touch()
+            if levels == 'on':
+                self.parameters.mkdir()
+                for name in ('enabled', 'level5', 'level5_osd', 'level5_cropped', 'level6'):
+                    (self.parameters/name).write_text('Y\n')
         shutil.copyfile(ROOT/'scripts/picture.sh', ftav/'scripts/picture.sh')
         for name in runtime:
             (state/name).touch()
@@ -347,14 +371,49 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads eleven pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay.
-        self.assertEqual(len(fields), 23)
+        # The app reads 18 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # deinterlacing bypass, Dolby Vision levels, level 5, its menu option, cropped video, level 6.
+        self.assertEqual(len(fields), 37)
+        self.state = ','.join(fields)
+        self.levels = tuple(zip(fields[27::2], fields[28::2]))
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
         self.handoff = tuple(fields[19:21])
         self.assertEqual(fields[21:23], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
             command, ['1', overlay] if overlay is not None else ['0', 'off']))
         return (fields[0], tuple(fields[15:19]), (ftav/'config.sh').read_text(),
                 (native/'config.sh').read_text() if companion else None)
+
+    def test_settings_bridge_dolby_vision_levels(self):
+        def expect(*actual_then_saved, option='saved'):
+            actual, *saved = actual_then_saved
+            return ((str(saved[0]), actual),) + tuple((str(value), option) for value in saved[1:])
+        on = 'ENABLE_DV_FILM_LEVELS=1'
+        # (helper, saved lines, result: status of the helper, then saved levels, level 5, menus, cropped video, level 6)
+        for levels, saved, expected in (
+                (None, (), expect('unavailable', 0, 1, 1, 1, 0, option='unavailable')),
+                ('off', (), expect('0', 0, 1, 1, 1, 0)),
+                ('off', (on,), expect('0', 1, 1, 1, 1, 0)),
+                ('failed', (on,), expect('failed', 1, 1, 1, 1, 0)),
+                ('on', (on, 'ENABLE_DV_LEVEL5=0', 'ENABLE_DV_LEVEL6=1'), expect('1', 1, 0, 1, 1, 1))):
+            result, *_ = self.bridge(levels=levels, saved=saved)
+            self.assertEqual((result, self.levels), ('ok', expected), (levels, saved))
+        main = (ROOT/'config.sh').read_text()
+        # The main switch loads the helper, or wakes the loaded one.
+        for levels, result, actual in (('off', 'ok', '1'), ('failed', 'ok', '1'), ('broken', 'failed', 'failed')):
+            got, _, config, _ = self.bridge('dvl1', levels=levels)
+            self.assertEqual((got, self.levels[0]), (result, ('1', actual)), levels)
+            self.assertEqual(config, main.replace('ENABLE_DV_FILM_LEVELS=0', on))
+        # Each option edits only its own line and reaches the loaded helper at once.
+        for command, key, parameter in (('dvl', 'ENABLE_DV_FILM_LEVELS', 'enabled'), ('dvbars', 'ENABLE_DV_LEVEL5', 'level5'),
+                                        ('dvmenu', 'ENABLE_DV_LEVEL5_MENU_ZERO', 'level5_osd'),
+                                        ('dvcrop', 'ENABLE_DV_LEVEL5_CROPPED', 'level5_cropped'),
+                                        ('dvsix', 'ENABLE_DV_LEVEL6', 'level6')):
+            for value in '01':
+                got, _, config, _ = self.bridge(command + value, levels='on')
+                self.assertEqual((got, config), ('ok', re.sub(rf'(?m)^{key}=.$', f'{key}={value}', main)))
+                self.assertEqual({path.name: path.read_text().strip() for path in self.parameters.iterdir()},
+                                 {name: value if name == parameter else 'Y' for name in
+                                  ('enabled', 'level5', 'level5_osd', 'level5_cropped', 'level6')})
 
     def test_settings_bridge_overlay_and_pcm(self):
         both = dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1)

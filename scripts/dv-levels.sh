@@ -9,4 +9,4 @@ verify_video_device || exit 1
 helper=$MODDIR/video/dvlevels/$FEL_PROFILE/ftav_dvlevels.ko
 [ -f "$helper" ] || { echo "No Dolby Vision levels helper for $FEL_PROFILE"; exit 1; }
 insmod "$helper" level5="${ENABLE_DV_LEVEL5:-1}" level5_osd="${ENABLE_DV_LEVEL5_MENU_ZERO:-1}" \
-    level6="${ENABLE_DV_LEVEL6:-0}"
+    level5_cropped="${ENABLE_DV_LEVEL5_CROPPED:-1}" level6="${ENABLE_DV_LEVEL6:-0}"
