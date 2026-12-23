@@ -681,30 +681,22 @@ runs on the device without ADB or a computer and captures no audio.
 
 ## Fire TV Cube (3rd gen) Frequently Asked Questions
 
-**Note:** The latest available firmware and whether it is still rootable can change at any moment.
-As such, the safest approach to setting up any device is to proceed as if Amazon has already patched
-the firmware to prevent unlocking. This information was last updated 12/20/2026.
+**Note: As of December 22, 2026, the latest firmware available OTA from Amazon (PS7719)
+has been patched and is no longer rootable.**
 
 <details>
 
-<summary>Can I buy a new, like-new, or used device if I want to unlock it?</summary>
+<summary>Can I buy a new device if I want to unlock it?</summary>
 
-As of now, the latest Cube firmware available is PS7718, which can be unlocked.
-That could change at any moment, but Amazon manufactures this device in batches.
-The latest reported batch is shipping with PS7711, meaning any Cube you can purchase new is rootable.
-That will be true for used or refurbished devices as well until Amazon patches the firmware.
-Amazon's "like new" devices are essentially refurbished units or returns and are a good deal if available.
+Yes, and that will be the case for some time. Amazon manufactures this device in batches.
+As of December 2026, the newest reported batch is shipping with PS7711, meaning any Cube
+you can currently purchase new should be rootable.
 
-</details>
+During initial setup, a new device will try to apply a one-time forced update to the latest firmware.
+You can bypass this, however, by using one of several techniques noted [here](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/post-90725056).
+The safest approach is to use a method that blocks Amazon's update URLs.
 
-<details>
-
-<summary>What happens when Amazon patches the firmware?</summary>
-
-Devices that are already unlocked will stay that way, as the OTA updates are disabled.
-
-During the first setup of a new or reset device, it will try to apply a one-time forced update to the latest firmware.
-You can bypass this, however, by using one of several techniques noted [here](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/post-90725056). The safest approach is to use a method that blocks Amazon's update URLs.
+Once the device is unlocked, it will stay that way because the unlock process disables OTA updates.
 
 </details>
 
@@ -723,7 +715,7 @@ The unlock process disables OTA updates. Using TWRP, you can flash newer firmwar
 
 Amazon does not publish change logs for firmware updates, so it's hard to know everything that has changed.
 There is no consensus on the best firmware version. Once the device is unlocked, most of the egregious restrictions Amazon has
-applied in newer versions can be reversed. I use the latest version (7.7.1.8) and the previous version (7.7.1.7) and have not observed any major issues.
+applied in newer versions can be reversed. I use recent PS7717 and PS7718 versions and have not observed any major issues.
 
 </details>
 
