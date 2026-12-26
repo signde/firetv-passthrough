@@ -16,13 +16,15 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12, FILTERS = 13, RESET = 14, UPDATES = 15;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
+        VC1 = 13, FILTERS = 14, RESET = 15, UPDATES = 16;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi"};
+        "overlay", "chroma", "skipdi", "wvc"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K", "Picture filters", "Restore picture defaults", "Updates"};
+        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
+        "Enable VC-1 decoder", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -225,6 +227,12 @@ public final class SettingsActivity extends Activity {
                 i == CHROMA ? "Experimental. Follow the video’s chroma placement in compatible players." :
                 "Experimental. Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
         }
+        String vc1 = s[2+VC1*2];
+        details[VC1].setText(!available[VC1] ? "Unavailable on this Fire OS build" :
+            vc1.equals("failed") && selected[VC1] ? "Could not start. Turn it off and on, then reboot, to try again." :
+            !vc1.equals(s[1+VC1*2]) && !vc1.equals("failed") ? "Reboot to apply" :
+            selected[VC1] ? "Players can use the Cube’s own decoder for VC-1 Blu-ray video" :
+            "Fire OS hides the Cube’s decoder for VC-1 Blu-ray video from apps");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;
