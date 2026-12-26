@@ -10,6 +10,9 @@ ENABLE_MVC3D=0
 ENABLE_MVC3D_APP_DECODER=1
 # Hide AC-4 decoder (Cube 3 only). Change in Fire TV AV, then reboot.
 HIDE_AC4_DECODER=0
+# Let apps use the firmware's VC-1 decoder, which Fire OS hides (Cube 3 only). VC-1 is the video format of many older
+# Blu-rays. Change in Fire TV AV, then reboot.
+ENABLE_VC1_DECODER=0
 # Suppress the automatic missing-remote prompt at startup (Cube 3 only).
 HIDE_REMOTE_PROMPT=0
 # Native-rate PCM over HDMI (Cube 3 only). 1: turns on Fire OS's hi-res PCM path once the audio runtime is ready,
