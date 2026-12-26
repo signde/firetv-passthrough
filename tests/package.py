@@ -19,6 +19,7 @@ for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', 
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Native-rate PCM is off by default and kept across updates.
 assert b'\nENABLE_NATIVE_RATE_PCM=0\n' in files['config.sh'] and b'ENABLE_NATIVE_RATE_PCM' in files['customize.sh']
+assert b'\nENABLE_VC1_DECODER=0\n' in files['config.sh'] and b'ENABLE_VC1_DECODER' in files['customize.sh']
 # No Zygisk library: Magisk skips a module with a zygisk folder while Zygisk is off. It is the companion's.
 assert b'zygisk' not in files['customize.sh']
 assert not any(name.startswith('zygisk/') or 'pcmfloat' in name or 'pcm-float' in name for name in files)
@@ -134,6 +135,15 @@ assert b'ENABLE_MVC3D' in early and b'sepolicy.rule' in early
 for forbidden in (b'insmod', b'display/mode', b'amhdmitx', b'am start', b'settings put', b'setprop'):
     assert forbidden not in early, forbidden
 assert b'HIDE_AC4_DECODER=0' in files['config.sh'] and b'scripts/hide-ac4.sh' in early
+# After the AC-4 change, as both change the codec list, and before anything that can end the script.
+assert early.index(b'scripts/hide-ac4.sh') < early.index(b'scripts/vc1.sh') < early.index(b'sepolicy.rule" ] || exit 0')
+assert b'vc1/starting' in files['service.sh'] and 'scripts/vc1.sh' in manifest
+# Only lists of changed bytes, never the libraries.
+for name in files:
+    if name.startswith('src/vc1/'):
+        assert name.endswith('.patch') and len(files[name]) < 4096 and b'\r' not in files[name], name
+        assert all(re.fullmatch(rb'#.*|need /\S+ [0-9a-f]{64}|file /\S+ [0-9a-f]{64} [0-9a-f]{64}|'
+                                rb'edit \d+ [0-9a-f]+ [0-9a-f]+', line) for line in files[name].splitlines()), name
 print('PASS: early boot options leave display and player settings alone')
 
 assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]

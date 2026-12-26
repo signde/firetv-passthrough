@@ -11,4 +11,6 @@ awk '
     END { if (removed != 1 || mentions != 1) exit 1 }
 ' "$stock" > "$copy" || exit 1
 chmod 0644 "$copy" && chcon u:object_r:vendor_configs_file:s0 "$copy" &&
-    mount -o bind "$copy" "$stock"
+    mount -o bind "$copy" "$stock" || exit 1
+# Keep the copy until reboot: nothing can be mounted over a deleted file, and vc1.sh adds to this list.
+trap - EXIT

@@ -5,6 +5,10 @@ umask 077
 exec 8>/dev/firetv_passthrough.lock
 flock -n 8 || exit 0
 [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || exit 0
+# Android came up with the libraries changed for VC-1: they can stay on at the next start (scripts/vc1.sh).
+if [ -e "$MODDIR/vc1/starting" ]; then
+    ( while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done; rm -f "$MODDIR/vc1/starting" ) 8>&- &
+fi
 . "$MODDIR/verify-firmware.sh"
 . "$MODDIR/scripts/legacy.sh"
 fail() { echo "$*" > "$MODDIR/status.txt"; exit 1; }

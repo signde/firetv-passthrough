@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|wvc[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -56,6 +56,9 @@ case "$command" in
         else
             result=failed
         fi ;;
+    # Choosing again also clears an earlier failure.
+    wvc?) sed -i "s/^ENABLE_VC1_DECODER=.*/ENABLE_VC1_DECODER=${command#wvc}/" "$MODDIR/config.sh" &&
+        rm -f "$MODDIR/vc1/failed" || result=failed ;;
     ac4?) sed -i "s/^HIDE_AC4_DECODER=.*/HIDE_AC4_DECODER=${command#ac4}/" "$MODDIR/config.sh" || result=failed ;;
     pcm?) sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed ;;
     mono?)
@@ -160,4 +163,8 @@ if [ "$pq_supported" = 1 ] && [ "$ENABLE_FEL" = 1 ] && [ -f "$MODDIR/video/chrom
     fi
 fi
 state="$state,$ENABLE_CHROMA_POSITION,$chroma,$ENABLE_PROGRESSIVE_BYPASS,$bypass"
+# VC-1: 1 while the decoder is in Android's codec list, since the last start.
+vc1=unavailable
+if [ "$(getprop ro.product.device)" = gazelle ]; then vc1=$(sh "$MODDIR/scripts/vc1.sh" "$MODDIR" status); fi
+state="$state,${ENABLE_VC1_DECODER:-0},$vc1"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null
