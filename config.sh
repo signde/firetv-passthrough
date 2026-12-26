@@ -28,6 +28,6 @@ DISABLE_EDGE_SMOOTHING=0
 # Experimental. Reboot after changing. Only active during participating player sessions.
 ENABLE_CHROMA_POSITION=0
 ENABLE_PROGRESSIVE_BYPASS=0
-# PS7718 only. 1: send HDR10 and HLG with their full 10 bits. For a Dolby Vision display Fire OS picks an
-# 8-bit HDMI format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
+# PS7718 only. 1: send HDR10 and HLG over HDMI as 4:2:2 with 12 bits. For a Dolby Vision display Fire OS
+# picks an 8-bit format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
 ENABLE_FULL_HDR10_DEPTH=0

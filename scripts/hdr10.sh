@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Send HDR10 and HLG with their full 10 bits. The helper refuses an HDMI driver it does not know.
+# Send HDR10 and HLG over HDMI with 12 bits, not 8. The helper refuses an HDMI driver it does not know.
 MODDIR=$1
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/video/verify-device.sh"

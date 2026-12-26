@@ -229,7 +229,7 @@ public final class SettingsActivity extends Activity {
         }
         details[HDR10].setText(!available[HDR10] ? "Unavailable on this Fire OS build" :
             s[2+HDR10*2].equals("failed") && selected[HDR10] ? "Helper failed to start. Check the module log." :
-            "Sends HDR10 and HLG with all 10 bits. Fire OS cuts them to 8 for Dolby Vision displays.");
+            "Sends HDR10 and HLG with 12 bits. Fire OS uses 8 for Dolby Vision displays.");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;
