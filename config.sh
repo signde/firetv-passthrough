@@ -28,3 +28,6 @@ DISABLE_EDGE_SMOOTHING=0
 # Experimental. Reboot after changing. Only active during participating player sessions.
 ENABLE_CHROMA_POSITION=0
 ENABLE_PROGRESSIVE_BYPASS=0
+# PS7718 only. 1: correct display-led Dolby Vision, which leaves the Cube slightly too dark, mostly near
+# black. Change in Fire TV AV (Correct Dolby Vision brightness), or here and reboot.
+ENABLE_DV_BLACK_LEVEL=0

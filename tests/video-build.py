@@ -18,7 +18,8 @@ with tempfile.TemporaryDirectory() as directory:
     command = ['python3', str(temp/'video-build-inputs.py'), 'check']
     subprocess.run(command, check=True)
     for name in ('src/fel/ps7702/dvfel_sc2.c', 'video/fel/ps7702/dvfel.ko',
-                 'src/chroma/ftav_chroma.c', 'video/chroma/ps7718/ftav_chroma.ko'):
+                 'src/chroma/ftav_chroma.c', 'video/chroma/ps7718/ftav_chroma.ko',
+                 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko'):
         path = temp/name
         saved = path.read_bytes()
         path.write_bytes(saved+b'changed')
