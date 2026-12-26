@@ -16,6 +16,11 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
             sh "$MODDIR/scripts/chroma.sh" "$MODDIR" || touch "$MODDIR/video/chroma.failed"
         ) > "$MODDIR/video/chroma.log" 2>&1 &
     fi
+    rm -f "$MODDIR/video/dv-levels.failed"
+    if [ "$ENABLE_DV_FILM_LEVELS" = 1 ]; then
+        sh "$MODDIR/scripts/dv-levels.sh" "$MODDIR" > "$MODDIR/video/dv-levels.log" 2>&1 ||
+            touch "$MODDIR/video/dv-levels.failed"
+    fi
 )
 [ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
 if grep -qx 'ENABLE_AUDIO_OVERLAY=1' "$MODDIR/config.sh"; then

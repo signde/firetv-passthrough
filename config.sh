@@ -28,3 +28,18 @@ DISABLE_EDGE_SMOOTHING=0
 # Experimental. Reboot after changing. Only active during participating player sessions.
 ENABLE_CHROMA_POSITION=0
 ENABLE_PROGRESSIVE_BYPASS=0
+# PS7718 only. 1: send the film's own Dolby Vision levels and trims to the display. Fire OS
+# leaves some out. Applies when the display does the Dolby Vision processing (display-led). Change in
+# Fire TV AV (Restore DV levels), or here and reboot.
+ENABLE_DV_FILM_LEVELS=0
+# With the above: level 5 tells the display where the black bars are. 0: send zeros instead.
+ENABLE_DV_LEVEL5=1
+# Set level 5 to 0 while a menu, or a subtitle, is on screen, so the display can show it in the black bars.
+# The player has to report them. While a player that doesn't is on screen, either one keeps level 5 at 0.
+ENABLE_DV_LEVEL5_MENU_ZERO=1
+ENABLE_DV_LEVEL5_SUBTITLE_ZERO=1
+# Add the bars around cropped video (such as 3840x1600) to level 5, so they stay dark. On its own: also with
+# ENABLE_DV_LEVEL5=0. Turn off if the display crops or shifts the picture.
+ENABLE_DV_LEVEL5_CROPPED=1
+# 1: send level 6 (the film's HDR10 brightness values) too. p3i's CoreELEC leaves it out.
+ENABLE_DV_LEVEL6=0
