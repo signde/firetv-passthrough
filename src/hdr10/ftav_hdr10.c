@@ -10,7 +10,8 @@
  * Vision signal starts, for SDR, and on a mode change. Films are 4:2:0, so 4:2:2 loses no colour detail.
  *
  * Every update of the HDR data ends in update(), up to 100 times a second. It reads the registers and writes only what the
- * driver has reset. What is neither the driver's value nor the helper's is left alone, and the helper steps back.
+ * driver has reset. The helper looks at its own bits of a register and leaves the others as they are. If one of its own is
+ * neither the driver's value nor the helper's, it steps back.
  */
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -32,16 +33,20 @@
 #define FMT_OUT 0x3		/* 0 = as it comes (4:4:4), 1 = 4:2:2 */
 #define FMT_H (0x3 << 2)	/* the 4:2:2 colour sample: 0 = pixel 0, 1 = pixel 1, 2 = their average */
 #define ROUND (1 << 10)		/* round to 10 bits; also in VPU_HDMI_DITH_CNTL, to 8 bits */
+#define FMT_OURS (FMT_OUT | FMT_H | ROUND)
 #define DITHER (1 << 4)		/* VPU_HDMI_DITH_CNTL */
 /* the HDMI core, as config_hdmi21_tx() writes them */
-#define MASK_8BIT 0x2a		/* VP_INPUT_MASK: the low 4 bits off */
-#define MAP_444 0x440		/* VP_OUTPUT_MAPPING */
-#define MAP_422 0x500
+#define MASK_OURS 0x3f		/* VP_INPUT_MASK: 2 bits for each component */
+#define MASK_8BIT 0x2a		/* the low 4 bits off */
+#define MAP_OURS (0x7 << 6)	/* VP_OUTPUT_MAPPING: what goes out as Cb */
+#define MAP_444 (1 << 6)
+#define MAP_422 (4 << 6)
 
 static struct hdmitx_dev *(*get_dev)(void);
 static enum hdmi_tf_type (*hdr_state)(void);
 static enum hdmi_tf_type (*dv_state)(void);
 static void (*avi_config)(enum avi_component_conf conf, u8 val);
+static int (*packet_read)(u16 type, u8 *packet);
 static u32 (*vpu_read)(u32 addr);
 static void (*vpu_write)(u32 addr, u32 val);
 static u32 (*core_read)(u32 addr);
@@ -51,7 +56,7 @@ static DEFINE_RAW_SPINLOCK(lock);
 static bool enabled = true, active, hooked;
 module_param(active, bool, 0400);
 static int dv_starting, mode_changing;	/* calls of the driver in progress */
-static u32 set_fmt, set_dither;		/* what the helper wrote */
+static u32 set_fmt;			/* what the helper wrote to its bits */
 static uint chroma;
 module_param(chroma, uint, 0600);
 MODULE_PARM_DESC(chroma, "4:2:2 colour sample: 0 = of the pixel it belongs to (default), 2 = average with the next one");
@@ -64,12 +69,35 @@ module_param(seen_dither, uint, 0400);
 module_param(seen_mask, uint, 0400);
 module_param(seen_map, uint, 0400);
 
+/* Whether a Dolby Vision packet with a signal is being sent. The driver uses one of two places for it. */
+static bool dolby_signal(void)
+{
+	static const u16 types[] = { HDMI_INFOFRAME_TYPE_VENDOR, HDMI_INFOFRAME_TYPE_VENDOR2 };
+	u8 p[32];	/* header, checksum, data */
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		if (packet_read(types[i], p) <= 0 || p[0] != 0x81)
+			continue;
+		switch (p[4] | p[5] << 8 | p[6] << 16) {
+		case DOVI_IEEEOUI:
+			if (p[2] == 0x1b && (p[7] & 2))
+				return true;
+			break;
+		case HDMI_IEEE_OUI:	/* older displays: it only has this length with a signal */
+			if (p[2] == 0x18)
+				return true;
+		}
+	}
+	return false;
+}
+
 /* When Dolby Vision ends, the driver leaves its packet on, with the signal bit off. It looks at that packet and the
- * colour format only, so with our 4:2:2 it would see low-latency Dolby Vision. A real one cannot be on while the helper is
- * active: it starts in hdmitx_set_vsif_pkt(), and the helper gives the format back before that. */
+ * colour format only, so with our 4:2:2 it would see low-latency Dolby Vision. A real one can only be on while the helper
+ * is active if it started during a mode change. */
 static bool only_leftover(enum hdmi_tf_type dv)
 {
-	return READ_ONCE(active) && dv == HDMI_DV_VSIF_LL;
+	return READ_ONCE(active) && dv == HDMI_DV_VSIF_LL && !dolby_signal();
 }
 
 static bool wanted(const struct hdmitx_dev *hdev)
@@ -100,35 +128,47 @@ static void write_map(u32 map)
 	core_write(VP_OUTPUT_MAPPING_IVCTX + 1, map >> 8);
 }
 
-/* Gives back what is still the helper's. Lock held. */
+/* The helper's bits of the format: as the helper set them, or as the driver did */
+static bool known_fmt(u32 fmt)
+{
+	fmt &= FMT_OURS;
+	return fmt == set_fmt || fmt == (seen_fmt & FMT_OURS);
+}
+
+/* Gives back what is still the helper's. If Dolby Vision has started in the meantime, the colour format in the AVI infoframe
+ * and the dithering are already set for it. Lock held. */
 static void to_444(const struct hdmitx_dev *hdev)
 {
-	u32 fmt, dither;
+	u32 fmt, dither, mask, map;
+	bool dolby;
 
 	if (!active)
 		return;
 	active = false;
 	fmt = vpu_read(VPU_HDMI_FMT_CTRL);
-	if (fmt != set_fmt && fmt != seen_fmt)	/* the driver has set another format, all of it */
+	if (!known_fmt(fmt))	/* the driver has set another format, all of it */
 		return;
-	if (hdev->infoframes.avi.avi.colorspace == HDMI_COLORSPACE_YUV422)
+	dolby = dolby_signal();
+	if (!dolby && hdev->infoframes.avi.avi.colorspace == HDMI_COLORSPACE_YUV422)
 		avi_config(CONF_AVI_CS, HDMI_COLORSPACE_YUV444);
-	if (read_map() == MAP_422)
-		write_map(MAP_444);
-	if (!core_read(VP_INPUT_MASK_IVCTX))
-		core_write(VP_INPUT_MASK_IVCTX, MASK_8BIT);
+	map = read_map();
+	if ((map & MAP_OURS) == MAP_422)
+		write_map((map & ~MAP_OURS) | MAP_444);
+	mask = core_read(VP_INPUT_MASK_IVCTX);
+	if (!(mask & MASK_OURS))
+		core_write(VP_INPUT_MASK_IVCTX, mask | MASK_8BIT);
 	dither = vpu_read(VPU_HDMI_DITH_CNTL);
-	if ((dither & ~DITHER) == set_dither)
-		vpu_write(VPU_HDMI_DITH_CNTL, seen_dither | (dither & DITHER));
-	if (fmt == set_fmt)
-		vpu_write(VPU_HDMI_FMT_CTRL, seen_fmt);
+	if (!(dither & ROUND))
+		vpu_write(VPU_HDMI_DITH_CNTL, dither | ROUND | (dolby ? 0 : seen_dither & DITHER));
+	if ((fmt & FMT_OURS) == set_fmt)
+		vpu_write(VPU_HDMI_FMT_CTRL, (fmt & ~FMT_OURS) | (seen_fmt & FMT_OURS));
 }
 
 /* Lock held. */
 static void to_422(const struct hdmitx_dev *hdev)
 {
 	u32 fmt = vpu_read(VPU_HDMI_FMT_CTRL), dither = vpu_read(VPU_HDMI_DITH_CNTL);
-	u32 mask = core_read(VP_INPUT_MASK_IVCTX), map = read_map(), want;
+	u32 mask = core_read(VP_INPUT_MASK_IVCTX), map = read_map();
 	int cs = hdev->infoframes.avi.avi.colorspace;
 
 	if (!active) {
@@ -136,34 +176,30 @@ static void to_422(const struct hdmitx_dev *hdev)
 		seen_dither = dither;
 		seen_mask = mask;
 		seen_map = map;
-		if ((fmt & FMT_OUT) || !(fmt & ROUND) || !(dither & ROUND) || mask != MASK_8BIT || map != MAP_444 ||
-		    cs != HDMI_COLORSPACE_YUV444) {
+		if ((fmt & FMT_OUT) || !(fmt & ROUND) || !(dither & ROUND) || (mask & MASK_OURS) != MASK_8BIT ||
+		    (map & MAP_OURS) != MAP_444 || cs != HDMI_COLORSPACE_YUV444) {
 			unknown++;
 			return;
 		}
-		set_fmt = fmt;
-		set_dither = dither & ~(ROUND | DITHER);
 		switched++;
 		active = true;
-	} else if ((fmt != set_fmt && fmt != seen_fmt) ||
-		   ((dither & ~DITHER) != set_dither && (dither & ~DITHER) != (seen_dither & ~DITHER)) ||
-		   (mask && mask != MASK_8BIT) || (map != MAP_422 && map != MAP_444) ||
+	} else if (!known_fmt(fmt) || ((mask & MASK_OURS) && (mask & MASK_OURS) != MASK_8BIT) ||
+		   ((map & MAP_OURS) != MAP_422 && (map & MAP_OURS) != MAP_444) ||
 		   (cs != HDMI_COLORSPACE_YUV422 && cs != HDMI_COLORSPACE_YUV444)) {
 		unknown++;
 		to_444(hdev);
 		return;
 	}
 	seen_dither |= dither & DITHER;	/* the driver may turn it on later */
-	want = (seen_fmt & ~(FMT_OUT | FMT_H | ROUND)) | 1 | min(chroma, 2U) << 2;
-	set_fmt = want;
-	if (fmt != want)
-		vpu_write(VPU_HDMI_FMT_CTRL, want);
-	if (dither != set_dither)
-		vpu_write(VPU_HDMI_DITH_CNTL, set_dither);
-	if (mask)
-		core_write(VP_INPUT_MASK_IVCTX, 0);
-	if (map != MAP_422)
-		write_map(MAP_422);
+	set_fmt = 1 | min(chroma, 2U) << 2;
+	if ((fmt & FMT_OURS) != set_fmt)
+		vpu_write(VPU_HDMI_FMT_CTRL, (fmt & ~FMT_OURS) | set_fmt);
+	if (dither & (ROUND | DITHER))
+		vpu_write(VPU_HDMI_DITH_CNTL, dither & ~(ROUND | DITHER));
+	if (mask & MASK_OURS)
+		core_write(VP_INPUT_MASK_IVCTX, mask & ~MASK_OURS);
+	if ((map & MAP_OURS) != MAP_422)
+		write_map((map & ~MAP_OURS) | MAP_422);
 	if (cs != HDMI_COLORSPACE_YUV422)
 		avi_config(CONF_AVI_CS, HDMI_COLORSPACE_YUV422);
 }
@@ -236,7 +272,8 @@ static int before_mode(struct kretprobe_instance *ri, struct pt_regs *r)
 	return 0;
 }
 
-/* If it failed, the driver gave up before it wrote anything: the registers are still as the helper left them. */
+/* If it failed, the driver gave up before it wrote anything: the registers are still as the helper left them. Whatever came
+ * in the meantime is handled now. The driver itself uses the HDMI core right after this, so it can be reached. */
 static int after_mode(struct kretprobe_instance *ri, struct pt_regs *r)
 {
 	bool done = (int)regs_return_value(r) >= 0;
@@ -247,8 +284,7 @@ static int after_mode(struct kretprobe_instance *ri, struct pt_regs *r)
 	if (done)
 		active = false;
 	raw_spin_unlock_irqrestore(&lock, flags);
-	if (done)
-		update();
+	update();
 	return 0;
 }
 
@@ -350,6 +386,7 @@ static int __init hdr10_init(void)
 	hdr_state = (void *)kallsyms_lookup_name("hdmitx21_get_cur_hdr_st");
 	dv_state = (void *)kallsyms_lookup_name("hdmitx21_get_cur_dv_st");
 	avi_config = (void *)kallsyms_lookup_name("hdmi_avi_infoframe_config");
+	packet_read = (void *)kallsyms_lookup_name("hdmitx_infoframe_rawget");
 	vpu_read = (void *)kallsyms_lookup_name("hd21_read_reg");
 	vpu_write = (void *)kallsyms_lookup_name("hd21_write_reg");
 	core_read = (void *)kallsyms_lookup_name("hdmitx21_rd_reg");
@@ -357,8 +394,8 @@ static int __init hdr10_init(void)
 	each_symbol = (void *)kallsyms_lookup_name("kallsyms_on_each_symbol");
 	mode_probe.kp.addr = (void *)kallsyms_lookup_name("hdmitx21_set_display");
 	dv_probe.kp.addr = (void *)dv_state;
-	if (!get_dev || !hdr_state || !dv_state || !avi_config || !vpu_read || !vpu_write || !core_read || !core_write ||
-	    !each_symbol || !mode_probe.kp.addr) {
+	if (!get_dev || !hdr_state || !dv_state || !avi_config || !packet_read || !vpu_read || !vpu_write || !core_read ||
+	    !core_write || !each_symbol || !mode_probe.kp.addr) {
 		pr_warn("ftav_hdr10: a function of the HDMI driver is missing\n");
 		return -ENODEV;
 	}

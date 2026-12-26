@@ -12,6 +12,7 @@
 #include <string.h>
 
 typedef uint8_t u8;
+typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int32_t s32;
 typedef unsigned int uint;
@@ -85,11 +86,14 @@ enum hdmi_tf_type { HDMI_NONE, HDMI_HDR_SMPTE_2084 = 0x11, HDMI_HDR_HLG, HDMI_HD
 	HDMI_DV_TYPE = 0x20, HDMI_DV_VSIF_STD, HDMI_DV_VSIF_LL };
 enum eotf_type { EOTF_T_NULL, EOTF_T_DOLBYVISION, EOTF_T_HDR10, EOTF_T_SDR, EOTF_T_LL_MODE, EOTF_T_DV_AHEAD };
 enum avi_component_conf { CONF_AVI_CS };
+enum { HDMI_INFOFRAME_TYPE_VENDOR = 0x81, HDMI_INFOFRAME_TYPE_VENDOR2 = 0x181 };
+#define HDMI_IEEE_OUI 0x000c03
+#define DOVI_IEEEOUI 0x00d046
 enum { T_BT709 = 1, T_SMPTE_ST_2084 = 0x10, T_HLG = 0x12 };
 struct hdmi_format_para { int cd, cs; };
 struct hdmitx_dev {
 	struct hdmi_format_para *para;
-	struct { u8 native_Mode; } rxcap;
+	struct { u8 native_Mode; bool ifdb_present; } rxcap;
 	int ready;
 	u32 hdr_transfer_feature;
 	char fmt_attr[16];
@@ -111,9 +115,12 @@ static u8 core[0x1000];
 static int hdr_packet;
 /* Dolby Vision's packet: none, one with a signal, or what the driver leaves on afterwards (the signal bit off) */
 static enum { NO_PACKET, DOLBY, LEFTOVER } packet;
+static enum hdmi_colorspace dolby_cs;	/* what the driver put into the AVI infoframe for the signal */
+static bool old_kind;	/* the packet of older displays: another code and length, no signal bit */
 static bool stays;	/* the leftover packet cannot be taken away, as signde saw it with F1 TV */
 static bool power;	/* registers can be reached */
 static bool dither_on;	/* as the driver last set it */
+static u32 other_vpu[2], other_map, other_mask;	/* bits that are neither the format's nor the helper's, changed by someone else */
 static int writes, avi_calls;	/* by the helper */
 static int taken_for_dolby;	/* how often the driver took an HDR signal for Dolby Vision and reset its format */
 
@@ -125,6 +132,16 @@ __attribute__((aligned(16))) static enum hdmi_tf_type m_dv_st(void)
 	if (packet == NO_PACKET)
 		return HDMI_NONE;
 	return avi_cs == HDMI_COLORSPACE_YUV422 ? HDMI_DV_VSIF_LL : avi_cs == HDMI_COLORSPACE_RGB ? HDMI_DV_VSIF_STD : HDMI_NONE;
+}
+__attribute__((aligned(16))) static int m_packet(u16 type, u8 *p)
+{
+	assert(power);
+	if (packet == NO_PACKET || type != (dev.rxcap.ifdb_present ? HDMI_INFOFRAME_TYPE_VENDOR : HDMI_INFOFRAME_TYPE_VENDOR2))
+		return 0;
+	memset(p, 0, 31);
+	memcpy(p, old_kind ? (u8[]){ 0x81, 1, 0x18, 0, 0x03, 0x0c } : (u8[]){ 0x81, 1, 0x1b, 0, 0x46, 0xd0 }, 6);
+	p[7] = old_kind ? 0 : 1 | (packet == DOLBY) << 1 | 1 << 5;
+	return 31;
 }
 __attribute__((aligned(16))) static bool m_dv(void) { return m_dv_st() & HDMI_DV_TYPE; }
 __attribute__((aligned(16))) static void m_avi(enum avi_component_conf c, u8 v) { assert(power); avi_cs = v; avi_calls++; }
@@ -153,6 +170,7 @@ static unsigned long kallsyms_lookup_name(const char *name)
 	static const struct { const char *name; void *fn; } all[] = {
 		{ "get_hdmitx21_device", m_dev }, { "hdmitx21_get_cur_hdr_st", m_hdr }, { "hdmitx21_dv_en", m_dv },
 		{ "hdmitx21_get_cur_dv_st", m_dv_st }, { "hdmi_avi_infoframe_config", m_avi }, { "hd21_read_reg", m_vr },
+		{ "hdmitx_infoframe_rawget", m_packet },
 		{ "hd21_write_reg", m_vw }, { "hdmitx21_rd_reg", m_cr }, { "hdmitx21_wr_reg", m_cw },
 		{ "kallsyms_on_each_symbol", m_each }, { "hdmitx21_set_display", set_display } };
 	for (size_t i = 0; i < ARRAY_SIZE(all); i++)
@@ -223,6 +241,7 @@ static void format(int cs, int cd)
 static void mode_body(void)
 {
 	packet = NO_PACKET;
+	other_vpu[0] = other_vpu[1] = other_map = other_mask = 0;
 	format(chosen.cs, chosen.cd);
 	dither_config();
 }
@@ -249,17 +268,19 @@ static void hdr_work(void)
 		hdr_packet = HDMI_HDR_SDR;
 }
 
-/* hdmitx_set_vsif_pkt(): starts Dolby Vision, or leaves an empty packet of it */
+/* hdmitx_set_vsif_pkt(): starts Dolby Vision, or leaves an empty packet of it. Without output it does nothing. */
 static void vsif_body(enum eotf_type type)
 {
+	if (!dev.ready)
+		return;
 	if (hdr_packet == HDMI_HDR_SMPTE_2084 || hdr_packet == HDMI_HDR_HLG)
 		dev.hdr_transfer_feature = T_BT709;
 	if (type == EOTF_T_DOLBYVISION || type == EOTF_T_LL_MODE) {
 		packet = DOLBY;
 		hdr_packet = HDMI_NONE;
-		avi_cs = type == EOTF_T_LL_MODE ? HDMI_COLORSPACE_YUV422 : HDMI_COLORSPACE_RGB;
+		avi_cs = dolby_cs = type == EOTF_T_LL_MODE ? HDMI_COLORSPACE_YUV422 : HDMI_COLORSPACE_RGB;
 	} else {
-		packet = LEFTOVER;
+		packet = old_kind ? NO_PACKET : LEFTOVER;
 		avi_cs = chosen.cs;
 	}
 	dither_config();
@@ -268,7 +289,8 @@ static void vsif_body(enum eotf_type type)
 /* Dolby Vision's data needs every bit of the 8-bit 4:4:4 format as the driver set it. */
 static bool ready_for_dolby(void)
 {
-	return !(vpu[0] & 3) && core[VP_INPUT_MASK_IVCTX] == 0x2a && core[VP_OUTPUT_MAPPING_IVCTX] == 0x40 && core[VP_OUTPUT_MAPPING_IVCTX + 1] == 4;
+	return !(vpu[0] & 3) && (vpu[0] & vpu[1] & 1 << 10) && (core[VP_INPUT_MASK_IVCTX] & 0x3f) == 0x2a &&
+	       (core[VP_OUTPUT_MAPPING_IVCTX] & 0xc0) == 0x40 && !(core[VP_OUTPUT_MAPPING_IVCTX + 1] & 1);
 }
 
 /* and with both */
@@ -284,7 +306,7 @@ static void vsif(enum eotf_type type)
 {
 	struct call c = enter(new_vsif, type);
 
-	assert(type != EOTF_T_DOLBYVISION || ready_for_dolby());
+	assert(type != EOTF_T_DOLBYVISION || mode_changing || ready_for_dolby());
 	vsif_body(type);
 	leave(&c, 0);
 }
@@ -322,11 +344,16 @@ static void expect(int cs, int cd, bool ours, int line)
 	memcpy(v, vpu, sizeof(v));
 	format(cs, cd);
 	if (packet == DOLBY)
-		want = a == HDMI_COLORSPACE_YUV422 ? a : HDMI_COLORSPACE_RGB;
+		want = dolby_cs;
 	if (!ours)
 		vpu[1] |= dither_on << 4;
 	else
 		vpu[0] = (vpu[0] & ~(3 << 2)) | chroma << 2;
+	for (int i = 0; i < 2; i++)
+		vpu[i] ^= other_vpu[i];
+	core[VP_INPUT_MASK_IVCTX] ^= other_mask;
+	core[VP_OUTPUT_MAPPING_IVCTX] ^= other_map & 0xff;
+	core[VP_OUTPUT_MAPPING_IVCTX + 1] ^= other_map >> 8;
 	if (memcmp(v, vpu, sizeof(v)) || c[0] != core[VP_INPUT_MASK_IVCTX] || c[1] != core[VP_OUTPUT_MAPPING_IVCTX] ||
 	    c[2] != core[VP_OUTPUT_MAPPING_IVCTX + 1] || a != want) {
 		fprintf(stderr, "line %d: fmt %x/%x dither %x/%x mask %x map %x%02x avi %d/%d\n", line, v[0], vpu[0], v[1], vpu[1], c[0],
@@ -348,7 +375,7 @@ static void start(void)
 	dev.rxcap.native_Mode = 0x30;
 	dev.hdr_transfer_feature = T_BT709;
 	hdr_packet = HDMI_NONE;
-	stays = false;
+	stays = old_kind = false;
 	power = true;
 	dev.ready = 1;
 	mode_body();
@@ -363,7 +390,7 @@ static void test_loading(void)
 {
 	static const char *const needed[] = { "get_hdmitx21_device", "hdmitx21_get_cur_hdr_st", "hdmitx21_get_cur_dv_st",
 		"hdmi_avi_infoframe_config", "hd21_read_reg", "hd21_write_reg", "hdmitx21_rd_reg", "hdmitx21_wr_reg",
-		"kallsyms_on_each_symbol", "hdmitx21_set_display" };
+		"kallsyms_on_each_symbol", "hdmitx21_set_display", "hdmitx_infoframe_rawget" };
 
 	for (size_t i = 0; i < ARRAY_SIZE(needed); i++) {
 		missing = needed[i];
@@ -486,6 +513,64 @@ static void test_failed_mode(void)
 	hdr10_exit(); OWN();
 }
 
+/* What arrives during a mode change is handled when that has failed. Dolby Vision may even have started then: its colour
+ * format in the AVI infoframe can be the same as the helper's, and it must not be taken for a packet left behind. */
+static void test_failed_mode_events(void)
+{
+	for (int k = 0; k < 8; k++) {
+		bool running = k & 1;	/* the driver lets Dolby Vision through: it has not said that the output is off */
+		enum eotf_type dolby = k & 2 ? EOTF_T_LL_MODE : EOTF_T_DOLBYVISION;
+		struct call c, d;
+#define CHANGE() do { hdr(HDMI_HDR_HLG); FULL(); dev.ready = running; c = enter(set_display, 0); } while (0)
+#define FAILS() do { leave(&c, -1); dev.ready = 1; } while (0)
+
+		start();
+		old_kind = k & 4;
+		dev.rxcap.ifdb_present = k & 1;
+
+		CHANGE(); set_enabled("0", NULL); FULL(); FAILS(); OWN();
+		CHECK(!active);
+		set_enabled("1", NULL); FULL();
+		CHANGE(); set_enabled("0", NULL); set_enabled("1", NULL); FAILS(); FULL();
+		CHANGE(); hdr(HDMI_HDR_SDR); FAILS(); OWN();
+		CHANGE(); hdr(HDMI_HDR_SMPTE_2084); FAILS(); FULL();
+
+		CHANGE(); vsif(dolby); FAILS();
+		if (running) {
+			OWN();
+			CHECK(!active && driver_dv_en() && avi_cs == dolby_cs);
+			hdr(HDMI_HDR_SMPTE_2084); FULL();	/* the driver ends it */
+			CHECK(packet == NO_PACKET);
+		} else {
+			FULL();	/* the driver has ignored it */
+		}
+
+		/* Dolby Vision has come and gone again */
+		CHANGE(); vsif(dolby); CHECK(driver_dv_en() == running);
+		vsif(EOTF_T_SDR); hdr(HDMI_HDR_HLG); FAILS(); FULL();
+		CHECK(!driver_dv_en());
+		CHANGE(); vsif(dolby); hdr(HDMI_HDR_HLG); FAILS(); FULL();
+		CHECK(!driver_dv_en());
+
+		/* it starts before the failure and has set its format after it, and the other way round */
+		CHANGE(); d = enter(new_vsif, dolby); FAILS();
+		CHECK(ready_for_dolby());
+		vsif_body(dolby); leave(&d, 0); OWN();
+		CHECK(driver_dv_en() && avi_cs == dolby_cs);
+		hdr(HDMI_HDR_HLG); FULL();
+		CHANGE(); d = enter(new_vsif, dolby); vsif_body(dolby); FAILS();
+		CHECK(ready_for_dolby() && driver_dv_en() == running);
+		leave(&d, 0);
+		if (running) OWN(); else FULL();
+
+		if (running) {	/* unloaded in between */
+			CHANGE(); hdr10_exit(); OWN();
+			FAILS(); OWN();
+		}
+		dev.rxcap.ifdb_present = false;
+	}
+}
+
 /* Other calls that arrive while the driver starts Dolby Vision or changes the mode */
 static void test_overlap(void)
 {
@@ -573,9 +658,9 @@ static void test_unknown(void)
 	CHECK(unknown == 2 && core[VP_INPUT_MASK_IVCTX] == 0x15);
 	core[VP_INPUT_MASK_IVCTX] = 0x2a; OWN();	/* everything else is the driver's again */
 	hdr(HDMI_HDR_SMPTE_2084); FULL();
-	core[VP_OUTPUT_MAPPING_IVCTX] = 0x77;
+	core[VP_OUTPUT_MAPPING_IVCTX] = 0xb7;
 	hdr(HDMI_HDR_SMPTE_2084);
-	CHECK(unknown == 3 && core[VP_OUTPUT_MAPPING_IVCTX] == 0x77);
+	CHECK(unknown == 3 && core[VP_OUTPUT_MAPPING_IVCTX] == 0xb7);
 	core[VP_OUTPUT_MAPPING_IVCTX] = 0x40;
 	core[VP_OUTPUT_MAPPING_IVCTX + 1] = 4; OWN();
 	hdr(HDMI_HDR_SMPTE_2084); FULL();
@@ -597,25 +682,78 @@ static void test_unknown(void)
 	}
 }
 
+/* Someone else changes other bits of the same registers. They stay as they are; the helper goes on and gives back its own. */
+static void other_bits(u32 fmt, u32 dith, u32 map, u32 mask)
+{
+	vpu[0] ^= fmt; other_vpu[0] ^= fmt;
+	vpu[1] ^= dith; other_vpu[1] ^= dith;
+	core[VP_OUTPUT_MAPPING_IVCTX] ^= map & 0xff; core[VP_OUTPUT_MAPPING_IVCTX + 1] ^= map >> 8; other_map ^= map;
+	core[VP_INPUT_MASK_IVCTX] ^= mask; other_mask ^= mask;
+}
+
+static void test_other_bits(void)
+{
+	for (int bit = 0; bit < 32; bit++) {
+		u32 b = 1U << bit;
+
+		for (int k = 0; k < 4; k++) {
+			u32 fmt = k == 0 ? b & ~0x40fU : 0, dith = k == 1 ? b & ~0x410U : 0;
+			u32 map = k == 2 ? b & 0xfe3f : 0, mask = k == 3 ? b & 0xc0 : 0;
+
+			if (!(fmt | dith | map | mask))
+				continue;
+			start();
+			hdr(HDMI_HDR_HLG); FULL();
+			other_bits(fmt, dith, map, mask); FULL();
+			hdr(HDMI_HDR_HLG); FULL();
+			vpu[0] = (vpu[0] & ~0x40fU) | 0x408;	/* and the driver resets the helper's */
+			hdr(HDMI_HDR_HLG); FULL();
+			CHECK(active && !unknown);
+			set_enabled("0", NULL); OWN();
+			CHECK(!active);
+
+			/* the change comes just before it is switched off, and is taken back while it is off */
+			start();
+			hdr(HDMI_HDR_HLG); FULL();
+			other_bits(fmt, dith, map, mask);
+			set_enabled("0", NULL); OWN();
+			other_bits(fmt, dith, map, mask); OWN();
+			set_enabled("1", NULL); FULL();
+			other_bits(fmt, dith, map, mask);
+			vsif(EOTF_T_DOLBYVISION); OWN();
+			CHECK(!unknown);
+		}
+	}
+	/* the helper's own bits: not its value and not the driver's, so somebody else has taken over the format */
+	start();
+	hdr(HDMI_HDR_HLG); FULL();
+	vpu[0] = (vpu[0] & ~3U) | 2;
+	writes = avi_calls = 0;
+	hdr(HDMI_HDR_HLG);
+	CHECK(unknown == 1 && !active && !writes && !avi_calls);
+}
+
 /* Everything in any order: after each step the format is the right one. */
 static void test_random(void)
 {
 	unsigned int seed = 14;
 	struct call open[2] = { { 0 } };
-	int which = 0;	/* a call in progress: 1 Dolby Vision, before it writes, 2 after, 3 a mode change */
+	int which = 0;	/* a call in progress: 1 Dolby Vision, before it writes, 2 after, 3 a mode change, 4 one that will fail */
+	bool came = false;	/* Dolby Vision started during a mode change, while the helper was active */
 
 	start();
 	for (int i = 0; i < 300000; i++) {
-		int op = rand_r(&seed) % 13;
+		int op = rand_r(&seed) % 15;
 
-		if (which && op > 7) {
+		if (which && op > 8) {
 			if (which == 1) {
 				CHECK(ready_for_dolby());
 				vsif_body(EOTF_T_DOLBYVISION);
 			}
 			if (which == 3)
 				mode_body();
-			leave(&open[0], 0);
+			leave(&open[0], which == 4 ? -1 : 0);
+			dev.ready = 1;
 			which = 0;
 		} else if (op < 3) {
 			hdr((int[]){ HDMI_HDR_SMPTE_2084, HDMI_HDR_HLG, HDMI_HDR_SDR }[op]);
@@ -625,22 +763,37 @@ static void test_random(void)
 			set_enabled(i & 1 ? "0" : "1", NULL);
 		} else if (op == 5) {
 			stays = i & 1;
-		} else if (which) {
+		} else if (op == 6) {
+			u32 b = 1U << rand_r(&seed) % 32;
+
+			other_bits(b & 0x3f0ffbf0, rand_r(&seed) & 0x3ffbec, rand_r(&seed) & 0x3f, rand_r(&seed) & 0xc0);
+		} else if (which == 1 || which == 2) {
 			continue;
-		} else if (op < 8) {
+		} else if (op < 9) {
 			vsif((enum eotf_type[]){ EOTF_T_DOLBYVISION, EOTF_T_LL_MODE, EOTF_T_SDR }[rand_r(&seed) % 3]);
-		} else if (op == 8) {
-			mode_set();
 		} else if (op == 9) {
+			mode_set();
+		} else if (op == 10) {
 			mode_fails();
 		} else {
-			which = op - 9;
-			open[0] = enter(which == 3 ? set_display : new_vsif, EOTF_T_DOLBYVISION);
+			which = op - 10;
+			if (which > 2)
+				dev.ready = rand_r(&seed) & 1;
+			open[0] = enter(which > 2 ? set_display : new_vsif, EOTF_T_DOLBYVISION);
 			if (which == 2)
 				vsif_body(EOTF_T_DOLBYVISION);
 		}
+		if (which == 1)
+			continue;
+		CHECK(driver_dv_en() == (packet == DOLBY));
+		came |= which > 2 && active && packet == DOLBY;
 		if (which)
 			continue;
+		/* If HDR data ended that again, the driver leaves dithering off. The helper gives back what it was before: on, as the
+		 * driver has it without Dolby Vision. */
+		if (came && !active && packet != DOLBY)
+			dither_on = vpu[1] >> 4 & 1;
+		came &= active;
 		if (enabled && packet != DOLBY && dev.hdr_transfer_feature != T_BT709 &&
 		    (hdr_packet == HDMI_HDR_SMPTE_2084 || hdr_packet == HDMI_HDR_HLG))
 			FULL();
@@ -654,8 +807,8 @@ int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } tests[] = {
 		{ "loading", test_loading }, { "formats", test_formats }, { "after-dolby", test_after_dolby },
-		{ "failed-mode", test_failed_mode }, { "overlap", test_overlap }, { "repeats", test_repeats },
-		{ "unknown", test_unknown }, { "random", test_random } };
+		{ "failed-mode", test_failed_mode }, { "failed-mode-events", test_failed_mode_events }, { "overlap", test_overlap },
+		{ "repeats", test_repeats }, { "unknown", test_unknown }, { "other-bits", test_other_bits }, { "random", test_random } };
 
 	param_target = &enabled;
 	dev.para = &chosen;
