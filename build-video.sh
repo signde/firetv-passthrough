@@ -27,4 +27,14 @@ for profile in ps7718; do
     mkdir -p "video/mvc3d/$profile"
     cp "src/mvc3d/$profile/mvc3d.ko" "video/mvc3d/$profile/"
 done
+# Dolby Vision brightness helper (checked against the PS7718 Dolby library only)
+for profile in ps7718; do
+    case "$profile" in ps7718) build=gazelle-fel-7718;; esac
+    docker run --rm -v "$GAZELLE_WORK:/workspace" -v "$PWD:/module-src" gazelle-fel-builder:local \
+      make -C /workspace/gazelle-fel-7702/source/kernel/amlogic/pop1g/5.4/common \
+      O="/workspace/$build/kbuild" ARCH=arm64 CC=clang LD=ld.lld HOSTCC=clang LLVM=1 \
+      CONFIG_AMLOGIC_LTO_CLANG= CONFIG_LTO= M=/module-src/src/dvblack modules
+    mkdir -p "video/dvblack/$profile"
+    cp src/dvblack/ftav_dvblack.ko "video/dvblack/$profile/"
+done
 python3 video-build-inputs.py record

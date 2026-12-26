@@ -41,6 +41,11 @@ python3 tools/build-karat-audio-profiles.py \
 
 This regenerates the source/DEX hash manifest checked by `build.py`.
 
+## Dolby Vision brightness helper
+
+Run `sh tests/dv-black.sh` on the host. `tests/dv-black/README.md` explains how to measure the
+correction on a Cube 3, with the test videos and scripts in that directory. None of it goes into the ZIP.
+
 ## Distribution
 
 Keep `version` and `versionCode` in `module.prop` and `native-pcm/module.prop`

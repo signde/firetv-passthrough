@@ -16,13 +16,15 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12, FILTERS = 13, RESET = 14, UPDATES = 15;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
+        DVBLACK = 13, FILTERS = 14, RESET = 15, UPDATES = 16;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi"};
+        "overlay", "chroma", "skipdi", "dvblack"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K", "Picture filters", "Restore picture defaults", "Updates"};
+        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
+        "Correct Dolby Vision brightness", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -225,6 +227,9 @@ public final class SettingsActivity extends Activity {
                 i == CHROMA ? "Experimental. Follow the video’s chroma placement in compatible players." :
                 "Experimental. Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
         }
+        details[DVBLACK].setText(!available[DVBLACK] ? "Unavailable on this Fire OS build" :
+            s[2+DVBLACK*2].equals("failed") && selected[DVBLACK] ? "Helper failed to start. Check the module log." :
+            "The Cube sends Dolby Vision slightly too dark, mostly near black");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;
