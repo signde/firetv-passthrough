@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(command, check=True)
     for name in ('src/fel/ps7702/dvfel_sc2.c', 'video/fel/ps7702/dvfel.ko',
                  'src/chroma/ftav_chroma.c', 'video/chroma/ps7718/ftav_chroma.ko',
-                 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko'):
+                 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko',
+                 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko'):
         path = temp/name
         saved = path.read_bytes()
         path.write_bytes(saved+b'changed')

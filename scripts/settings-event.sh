@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -36,6 +36,7 @@ if [ "$command" = status ] && [ -s "$MODDIR/updated-from-app" ]; then
 fi
 result=ok
 hdr10_live=/sys/module/ftav_hdr10/parameters/enabled
+dvblack_live=/sys/module/ftav_dvblack/parameters/enabled
 case "$command" in
     dnr?) pq_change DISABLE_DEBLOCKING "${command#dnr}" || result=failed ;;
     nr?) pq_change ENABLE_TEMPORAL_NR "${command#nr}" || result=failed ;;
@@ -54,6 +55,20 @@ case "$command" in
             rm -f "$MODDIR/video/hdr10.failed"
             if ! sh "$MODDIR/scripts/hdr10.sh" "$MODDIR" > "$MODDIR/video/hdr10.log" 2>&1; then
                 touch "$MODDIR/video/hdr10.failed"
+                result=failed
+            fi
+        fi ;;
+    dvblack?)
+        # The helper starts and stops at once, without a reboot.
+        value=${command#dvblack}
+        if ! sed -i "s/^ENABLE_DV_BLACK_LEVEL=.*/ENABLE_DV_BLACK_LEVEL=$value/" "$MODDIR/config.sh"; then
+            result=failed
+        elif [ -f "$dvblack_live" ]; then
+            echo "$value" > "$dvblack_live" || result=failed
+        elif [ "$value" = 1 ]; then
+            rm -f "$MODDIR/video/dvblack.failed"
+            if ! sh "$MODDIR/scripts/dvblack.sh" "$MODDIR" > "$MODDIR/video/dvblack.log" 2>&1; then
+                touch "$MODDIR/video/dvblack.failed"
                 result=failed
             fi
         fi ;;
@@ -185,4 +200,14 @@ if verify_video_device && [ -f "$MODDIR/video/hdr10/$FEL_PROFILE/ftav_hdr10.ko" 
     fi
 fi
 state="$state,${ENABLE_FULL_HDR10_DEPTH:-0},$hdr10"
+dvblack=unavailable
+if verify_video_device && [ -f "$MODDIR/video/dvblack/$FEL_PROFILE/ftav_dvblack.ko" ]; then
+    dvblack=0
+    if [ -f "$dvblack_live" ]; then
+        case "$(cat "$dvblack_live")" in Y|1) dvblack=1 ;; esac
+    elif [ -f "$MODDIR/video/dvblack.failed" ]; then
+        dvblack=failed
+    fi
+fi
+state="$state,${ENABLE_DV_BLACK_LEVEL:-0},$dvblack"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

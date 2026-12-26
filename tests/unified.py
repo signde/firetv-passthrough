@@ -291,12 +291,13 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
-               helper=None, saved=0):
+               helper=None, saved=0, which='hdr10'):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
-        HDR10 helper, 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
+        helper named by which (hdr10 or dvblack), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair."""
+        setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
         modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
@@ -307,7 +308,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         for device_path, stub in (('/system/bin/content', stubs/'content'), ('/data/adb/magisk/magisk', stubs/'magisk'),
                                   ('/dev/firetv_dtshd', state), ('/dev/firetv-av-ssm.state', base/'overlay'),
                                   ('/data/adb/magisk/busybox', stubs/'busybox'),
-                                  ('/sys/module/ftav_hdr10/parameters', base/'helper')):
+                                  (f'/sys/module/ftav_{which}/parameters', base/'helper')):
             assert device_path in script, device_path
             script = script.replace(device_path, str(stub))
         (ftav/'scripts/settings-event.sh').write_text(script)
@@ -315,21 +316,21 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         if overlay is not None:
             config = config.replace('ENABLE_AUDIO_OVERLAY=0', 'ENABLE_AUDIO_OVERLAY=1')
             (base/'overlay').write_text(overlay)
-        self.assertEqual(config.count('\nENABLE_FULL_HDR10_DEPTH=0\n'), 1)
-        config = config.replace('\nENABLE_FULL_HDR10_DEPTH=0\n', f'\nENABLE_FULL_HDR10_DEPTH={saved}\n')
+        self.assertEqual(config.count(f'\n{setting_key}=0\n'), 1)
+        config = config.replace(f'\n{setting_key}=0\n', f'\n{setting_key}={saved}\n')
         (ftav/'config.sh').write_text(config)
         (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
         (ftav/'video/verify-device.sh').write_text(
             'verify_video_device() { return 1; }\n' if helper is None else
             'verify_video_device() { FEL_PROFILE=test; return 0; }\n')
         if helper is not None:
-            (ftav/'video/hdr10/test').mkdir(parents=True)
-            (ftav/'video/hdr10/test/ftav_hdr10.ko').touch()
-            (ftav/'scripts/hdr10.sh').write_text(
-                '. "$1/config.sh"\n[ "$ENABLE_FULL_HDR10_DEPTH" = 1 ] || exit 0\n' +
+            (ftav/'video'/which/'test').mkdir(parents=True)
+            (ftav/'video'/which/'test'/f'ftav_{which}.ko').touch()
+            (ftav/'scripts'/f'{which}.sh').write_text(
+                f'. "$1/config.sh"\n[ "${setting_key}" = 1 ] || exit 0\n' +
                 ('exit 1\n' if helper == 'broken' else 'mkdir "$BASE/helper"\necho Y > "$BASE/helper/enabled"\n'))
             if helper == 'failed':
-                (ftav/'video/hdr10.failed').touch()
+                (ftav/'video'/f'{which}.failed').touch()
             if helper == 'on':
                 (base/'helper').mkdir()
                 (base/'helper/enabled').write_text('Y\n')
@@ -367,10 +368,13 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads 14 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
-        # deinterlacing bypass, HDR10 helper.
-        self.assertEqual(len(fields), 29)
-        self.helper = tuple(fields[27:29])
+        # The app reads 15 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper.
+        self.assertEqual(len(fields), 31)
+        self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
+        if which == 'dvblack':
+            self.helper, other = other, self.helper
+        self.assertEqual(other, ('0', 'unavailable'))
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
         self.handoff = tuple(fields[19:21])
         self.assertEqual(fields[21:23], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
@@ -392,6 +396,21 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             got, _, config, _ = self.bridge(command, helper=helper, saved=saved)
             self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
             self.assertEqual(config, re.sub('(?m)^ENABLE_FULL_HDR10_DEPTH=.$', 'ENABLE_FULL_HDR10_DEPTH=' + command[-1], main))
+
+    def test_settings_bridge_dvblack(self):
+        # Status: the saved choice, and whether the helper is at work.
+        for helper, saved, actual in ((None, 0, 'unavailable'), ('off', 0, '0'), ('off', 1, '0'), ('failed', 1, 'failed'),
+                                      ('on', 1, '1')):
+            result, *_ = self.bridge(helper=helper, saved=saved, which='dvblack')
+            self.assertEqual((result, self.helper), ('ok', (str(saved), actual)), (helper, saved))
+        # The switch loads the helper or wakes the loaded one, and changes only its own line.
+        main = (ROOT/'config.sh').read_text()
+        for helper, saved, command, result, actual in (
+                ('off', 0, 'dvblack1', 'ok', '1'), ('failed', 1, 'dvblack1', 'ok', '1'), ('broken', 0, 'dvblack1', 'failed', 'failed'),
+                ('on', 1, 'dvblack0', 'ok', '0'), ('on', 0, 'dvblack1', 'ok', '1'), ('off', 1, 'dvblack0', 'ok', '0')):
+            got, _, config, _ = self.bridge(command, helper=helper, saved=saved, which='dvblack')
+            self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
+            self.assertEqual(config, re.sub('(?m)^ENABLE_DV_BLACK_LEVEL=.$', 'ENABLE_DV_BLACK_LEVEL=' + command[-1], main))
 
     def test_settings_bridge_overlay_and_pcm(self):
         both = dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1)
