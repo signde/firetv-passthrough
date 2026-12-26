@@ -12,4 +12,7 @@ pixels and Cr on odd ones.
 2. On the Cube, as root: `sh pixcap.sh /data/local/tmp/on.txt`. About 35 seconds. It stops if HDR10 isn't playing.
 3. On the PC: `python read_pixcap.py on.txt`
 
+The reader refuses a recording that is cut off, misses pixels or values, has captures that did not finish, wasn't made
+during HDR10, or in which the signal, the HDMI mode or the helper's state changed.
+
 Results on a Cube 3 (PS7718.5826N) are in the description of #14.
