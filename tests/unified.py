@@ -335,7 +335,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 (ftav/'video/dv-levels.failed').touch()
             if levels == 'on':
                 self.parameters.mkdir()
-                for name in ('enabled', 'level5', 'level5_osd', 'level5_cropped', 'level6'):
+                for name in ('enabled', 'level5', 'level5_osd', 'level5_subt', 'level5_cropped', 'level6'):
                     (self.parameters/name).write_text('Y\n')
         shutil.copyfile(ROOT/'scripts/picture.sh', ftav/'scripts/picture.sh')
         for name in runtime:
@@ -371,9 +371,9 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads 18 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
-        # deinterlacing bypass, Dolby Vision levels, level 5, its menu option, cropped video, level 6.
-        self.assertEqual(len(fields), 37)
+        # The app reads 19 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # deinterlacing bypass, Dolby Vision levels, level 5, its menu and subtitle options, cropped video, level 6.
+        self.assertEqual(len(fields), 39)
         self.state = ','.join(fields)
         self.levels = tuple(zip(fields[27::2], fields[28::2]))
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
@@ -388,13 +388,13 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             actual, *saved = actual_then_saved
             return ((str(saved[0]), actual),) + tuple((str(value), option) for value in saved[1:])
         on = 'ENABLE_DV_FILM_LEVELS=1'
-        # (helper, saved lines, result: status of the helper, then saved levels, level 5, menus, cropped video, level 6)
+        # (helper, saved lines, result: status of the helper, then saved levels, level 5, menus, subtitles, cropped video, level 6)
         for levels, saved, expected in (
-                (None, (), expect('unavailable', 0, 1, 1, 1, 0, option='unavailable')),
-                ('off', (), expect('0', 0, 1, 1, 1, 0)),
-                ('off', (on,), expect('0', 1, 1, 1, 1, 0)),
-                ('failed', (on,), expect('failed', 1, 1, 1, 1, 0)),
-                ('on', (on, 'ENABLE_DV_LEVEL5=0', 'ENABLE_DV_LEVEL6=1'), expect('1', 1, 0, 1, 1, 1))):
+                (None, (), expect('unavailable', 0, 1, 1, 1, 1, 0, option='unavailable')),
+                ('off', (), expect('0', 0, 1, 1, 1, 1, 0)),
+                ('off', (on,), expect('0', 1, 1, 1, 1, 1, 0)),
+                ('failed', (on,), expect('failed', 1, 1, 1, 1, 1, 0)),
+                ('on', (on, 'ENABLE_DV_LEVEL5=0', 'ENABLE_DV_LEVEL5_SUBTITLE_ZERO=0', 'ENABLE_DV_LEVEL6=1'), expect('1', 1, 0, 1, 0, 1, 1))):
             result, *_ = self.bridge(levels=levels, saved=saved)
             self.assertEqual((result, self.levels), ('ok', expected), (levels, saved))
         main = (ROOT/'config.sh').read_text()
@@ -406,6 +406,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         # Each option edits only its own line and reaches the loaded helper at once.
         for command, key, parameter in (('dvl', 'ENABLE_DV_FILM_LEVELS', 'enabled'), ('dvbars', 'ENABLE_DV_LEVEL5', 'level5'),
                                         ('dvmenu', 'ENABLE_DV_LEVEL5_MENU_ZERO', 'level5_osd'),
+                                        ('dvsubs', 'ENABLE_DV_LEVEL5_SUBTITLE_ZERO', 'level5_subt'),
                                         ('dvcrop', 'ENABLE_DV_LEVEL5_CROPPED', 'level5_cropped'),
                                         ('dvsix', 'ENABLE_DV_LEVEL6', 'level6')):
             for value in '01':
@@ -413,7 +414,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 self.assertEqual((got, config), ('ok', re.sub(rf'(?m)^{key}=.$', f'{key}={value}', main)))
                 self.assertEqual({path.name: path.read_text().strip() for path in self.parameters.iterdir()},
                                  {name: value if name == parameter else 'Y' for name in
-                                  ('enabled', 'level5', 'level5_osd', 'level5_cropped', 'level6')})
+                                  ('enabled', 'level5', 'level5_osd', 'level5_subt', 'level5_cropped', 'level6')})
 
     def test_settings_bridge_overlay_and_pcm(self):
         both = dict(setting=1, prop='1', companion=True, companion_files=('active',), mono=1)

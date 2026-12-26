@@ -17,15 +17,16 @@ import java.io.IOException;
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
-        LEVELS = 13, LEVEL5 = 14, LEVEL5_MENU = 15, LEVEL5_CROPPED = 16, LEVEL6 = 17, FILTERS = 18, RESET = 19, UPDATES = 20;
+        LEVELS = 13, LEVEL5 = 14, LEVEL5_MENU = 15, LEVEL5_SUBTITLE = 16, LEVEL5_CROPPED = 17,
+        LEVEL6 = 18, FILTERS = 19, RESET = 20, UPDATES = 21;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi", "dvl", "dvbars", "dvmenu", "dvcrop", "dvsix"};
+        "overlay", "chroma", "skipdi", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
         "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
-        "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus and subtitles",
-        "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
+        "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus",
+        "Clear level 5 for subtitles", "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
         "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
@@ -50,7 +51,7 @@ public final class SettingsActivity extends Activity {
     private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == BYPASS || i == RESET; }
     // The setting an option belongs to, or -1. It is drawn under that and shown only while that is on.
     private static int parent(int i) {
-        return i == MONO || i == HANDOFF ? PCM : i == LEVEL5_MENU ? LEVEL5 :
+        return i == MONO || i == HANDOFF ? PCM : i == LEVEL5_MENU || i == LEVEL5_SUBTITLE ? LEVEL5 :
             i == LEVEL5 || i == LEVEL5_CROPPED || i == LEVEL6 ? LEVELS : -1;
     }
     private static int depth(int i) { return parent(i) < 0 ? 0 : 1 + depth(parent(i)); }
@@ -244,8 +245,12 @@ public final class SettingsActivity extends Activity {
             "Stops Fire OS from stripping DV levels before sending to the display");
         details[LEVEL5].setText(selected[LEVEL5] ? "Tells the display where the picture ends and the film’s black bars begin" :
             "Sends zeros instead of the film’s black bars");
-        details[LEVEL5_MENU].setText(selected[LEVEL5_MENU] ? "The display can show them in the black bars" :
-            "They may not show in the black bars");
+        details[LEVEL5_MENU].setText(selected[LEVEL5_MENU] ?
+            "Lets the display show menus in the black bars. Always cleared in apps that don’t report them." :
+            "Menus may not show in the black bars");
+        details[LEVEL5_SUBTITLE].setText(selected[LEVEL5_SUBTITLE] ?
+            "Lets the display show subtitles in the black bars. Always cleared in apps that don’t report them." :
+            "Subtitles may not show in the black bars");
         details[LEVEL5_CROPPED].setText(selected[LEVEL5_CROPPED] ?
             "Keeps the added black bars dark. Turn off if your display crops or shifts the picture." :
             "Leaves out the black bars added around cropped video");

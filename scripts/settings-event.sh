@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvcrop[01]|dvsix[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -59,6 +59,7 @@ case "$command" in
         fi ;;
     dvbars?) dv_set ENABLE_DV_LEVEL5 level5 "${command#dvbars}" || result=failed ;;
     dvmenu?) dv_set ENABLE_DV_LEVEL5_MENU_ZERO level5_osd "${command#dvmenu}" || result=failed ;;
+    dvsubs?) dv_set ENABLE_DV_LEVEL5_SUBTITLE_ZERO level5_subt "${command#dvsubs}" || result=failed ;;
     dvcrop?) dv_set ENABLE_DV_LEVEL5_CROPPED level5_cropped "${command#dvcrop}" || result=failed ;;
     dvsix?) dv_set ENABLE_DV_LEVEL6 level6 "${command#dvsix}" || result=failed ;;
     defaults)
@@ -192,5 +193,6 @@ fi
 option=$levels
 [ "$levels" = unavailable ] || option=saved
 state="$state,${ENABLE_DV_FILM_LEVELS:-0},$levels,${ENABLE_DV_LEVEL5:-1},$option"
-state="$state,${ENABLE_DV_LEVEL5_MENU_ZERO:-1},$option,${ENABLE_DV_LEVEL5_CROPPED:-1},$option,${ENABLE_DV_LEVEL6:-0},$option"
+state="$state,${ENABLE_DV_LEVEL5_MENU_ZERO:-1},$option,${ENABLE_DV_LEVEL5_SUBTITLE_ZERO:-1},$option"
+state="$state,${ENABLE_DV_LEVEL5_CROPPED:-1},$option,${ENABLE_DV_LEVEL6:-0},$option"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null
