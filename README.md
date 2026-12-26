@@ -163,6 +163,20 @@ echo "demo disable" > "$nr"
 
 </details>
 
+## Full HDR10 bit depth
+
+On a Cube 3 running PS7718, select **Full HDR10 bit depth** in **Fire TV AV**. It
+takes effect at once and defaults to off.
+
+For a Dolby Vision display, Fire OS picks the 8-bit 4:4:4 HDMI format that Dolby
+Vision needs and keeps it for everything. HDR10 and HLG are then cut from 10 bits
+to 8, with dithering to hide the steps. With this option on, HDR10 and HLG go out
+as 4:2:2 with 12 bits instead, which carries all 10. Dolby Vision and SDR keep the
+format Fire OS chose. Films are 4:2:0, so 4:2:2 loses no color detail.
+
+Because Fire OS already dithers, expect a subtle difference: slightly cleaner
+gradients, not a cure for banding that is in the film.
+
 ## Hide AC-4 decoder
 
 In **Fire TV AV**, select **Hide AC-4 decoder**, then reboot. The app

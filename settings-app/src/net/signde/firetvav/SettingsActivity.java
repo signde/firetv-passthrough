@@ -16,13 +16,15 @@ import java.io.IOException;
 
 public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
-    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12, FILTERS = 13, RESET = 14, UPDATES = 15;
+    private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
+        HDR10 = 13, FILTERS = 14, RESET = 15, UPDATES = 16;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi"};
+        "overlay", "chroma", "skipdi", "hdrbits"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
-        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K", "Picture filters", "Restore picture defaults", "Updates"};
+        "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
+        "Full HDR10 bit depth", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -225,6 +227,9 @@ public final class SettingsActivity extends Activity {
                 i == CHROMA ? "Experimental. Follow the video’s chroma placement in compatible players." :
                 "Experimental. Skip deinterlacing and noise filters for progressive 4K SDR and HDR10.");
         }
+        details[HDR10].setText(!available[HDR10] ? "Unavailable on this Fire OS build" :
+            s[2+HDR10*2].equals("failed") && selected[HDR10] ? "Helper failed to start. Check the module log." :
+            "Sends HDR10 and HLG with all 10 bits. Fire OS cuts them to 8 for Dolby Vision displays.");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;
