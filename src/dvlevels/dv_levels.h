@@ -13,6 +13,8 @@
  * - Level 8 trims of another length than the first are left out: they made some TVs
  *   go black.
  * - Level 6 is left out, unless asked for.
+ * - Level 5 is zeros while a menu or a subtitle is on screen, one option for each. The
+ *   player says so, as Kodi does with dolby_vision_xbmc_osd and dolby_vision_subtitles.
  *
  * No kernel calls in here: the PC test builds the same file.
  */
@@ -43,6 +45,34 @@ static inline int dv_block(const unsigned char *b, int size, int *pos, int *leve
 		return 0;
 	*pos += 5 + *len;
 	return 1;
+}
+
+/* What apps say is on screen. */
+#define DV_MENU 1
+#define DV_SUBTITLE 2
+#define DV_REPORTS 4		/* at least one app says anything */
+
+/* One app changes what it says. count: how many apps say each of the three. Returns
+ * what holds for all apps together. */
+static inline int dv_report(unsigned int *count, int before, int now)
+{
+	int i, all = 0;
+
+	for (i = 0; i < 3; i++) {
+		count[i] += (now >> i & 1) - (before >> i & 1);
+		all |= (count[i] != 0) << i;
+	}
+	return all;
+}
+
+/* Zeros for level 5 now? menu, subtitle: the options. layer: the menu layer is on. An
+ * app that says nothing may show either whenever the layer is on. Most apps keep it on
+ * for the whole film, also with nothing on it. */
+static inline int dv_hide(int menu, int subtitle, int layer, int shown)
+{
+	if (!(shown & DV_REPORTS))
+		return layer && (menu || subtitle);
+	return (menu && (shown & DV_MENU)) || (subtitle && (shown & DV_SUBTITLE));
 }
 
 /* What to do with the levels that are not simply copied. */

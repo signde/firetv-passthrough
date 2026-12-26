@@ -127,7 +127,7 @@ def main():
         digest, rel = line.split()
         require_hash((ROOT/rel).read_bytes(), digest, rel)
     names += ['src/iec-position/build.sha256', 'bin/libfiretvav_iecpos.so', 'src/gazelle-iec-position.js', 'tools/build-iec-position.sh']
-    names += ['video-build-inputs.py', 'BUILDING.md', 'docs/FEL-INTERFACE.md', 'docs/MVC3D-INTERFACE.md', 'docs/CHROMA-INTERFACE.md']
+    names += ['video-build-inputs.py', 'BUILDING.md', 'docs/FEL-INTERFACE.md', 'docs/DV-LEVELS-INTERFACE.md', 'docs/MVC3D-INTERFACE.md', 'docs/CHROMA-INTERFACE.md']
     names.append('src/overlay/build.sha256')
     for line in (ROOT/'src/overlay/build.sha256').read_text().splitlines():
         digest, rel = line.split()
