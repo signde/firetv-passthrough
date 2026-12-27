@@ -9,7 +9,7 @@ if(!EXPECTED_FIRMWARE_PROFILES.some(profile=>
   Object.entries(profile).every(([path,expected])=>libraryHashes[path]===expected)))
   throw new Error('Unsupported vendor library combination');
 // Karat ARM32 MediaTek path. Exact HAL/SPDIF pairs are checked above.
-// Layouts reviewed in the listed RS8145-RS8182 packages. No audio capture.
+// Layouts reviewed in the listed RS8145-RS8187 packages. No audio capture.
 const cm=new CModule(NATIVE_SOURCE);
 globalThis.__firetvDtshdNativeModule=cm;
 const size=new NativeFunction(cm.dtshd_state_size,'uint',[])();

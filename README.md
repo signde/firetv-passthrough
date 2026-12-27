@@ -511,7 +511,7 @@ PS7702.4965N and PS7718.5826N, with DTS core as a control.
 
 ### Stick 4K Max 2 / Karat
 
-Karat supports audio passthrough only. The module handles it automatically and skips the Fire TV AV app on this device. Build `RS8185.3879N` is unreviewed.
+Karat supports audio passthrough only. The module handles it automatically and skips the Fire TV AV app on this device.
 
 | Fire OS | Build(s) | Audio passthrough |
 | --- | --- | --- |
@@ -526,6 +526,9 @@ Karat supports audio passthrough only. The module handles it automatically and s
 | 8.1.7.4 | RS8174.3641N, RS8174.3648N | Static review |
 | 8.1.8.0 | RS8180.3729N, RS8180.3739N | Static review |
 | 8.1.8.2 | RS8182.3811N | Playback-tested |
+| 8.1.8.5 | RS8185.3879N, RS8185.3891N, RS8185.3898N | Static review |
+| 8.1.8.6 | RS8186.3977N | [Playback-tested](#app-results) |
+| 8.1.8.7 | RS8187.4052N, RS8187.4055N | Static review |
 
 ## Updates on Cube 3
 
@@ -622,10 +625,15 @@ DTS output depends on the player and server. These are the results for the teste
 | Plex 2026.19.1 | ❌ AAC transcode | ✅ DTS-HD MA, DTS:X |
 | Jellyfin Android TV 0.19.10 | ⚠️ DTS core or ❌ AAC transcode | ⚠️ DTS core |
 
-Karat results are from RS8182.3811N, with Nova 6.4.3, Emby 3.5.63
+The Karat results in the table are from RS8182.3811N, with Nova 6.4.3, Emby 3.5.63
 (`com.mb.android`), and Kodi 21.3. The Cube’s Plex and Jellyfin results are from
 PS7702. Kodi and Plezy handle DTS packing themselves. Wholphin used the system packer.
 Plezy and Wholphin were tested on Gazelle PS7717 and Karat RS8182.
+
+On RS8186.3977N, [wified reported](https://xdaforums.com/posts/90878057/) that
+TrueHD, DTS-HD MA and DD+ worked in Kodi 22 and Plezy 2.26. In Plex 10.6,
+TrueHD and DD+ Atmos worked, but DTS-HD MA played as DTS core and DD+ 5.1
+without Atmos was silent.
 
 ## Known limitations
 

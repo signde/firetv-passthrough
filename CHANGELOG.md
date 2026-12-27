@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Adds Karat audio profiles for RS8186.3977N, RS8187.4052N and RS8187.4055N. RS8185.3879N, RS8185.3891N and RS8185.3898N match an existing profile.
+- Thanks to [wified](https://xdaforums.com/posts/90878057/) for testing RS8186.3977N. See [app results](README.md#app-results) for the Plex 10.6 limitations. The other five builds passed static review only.
+
 ## 0.2.11 (experimental)
 
 - Adds **Vertical chroma position** and **Bypass deinterlacing for 4K** under **Picture filters** on Cube 3. Both default to off and require a reboot and a compatible player. The first follows the video’s chroma placement. The second avoids a loss of color detail in progressive 4K SDR and HDR10 playback.

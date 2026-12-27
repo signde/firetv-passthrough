@@ -32,6 +32,8 @@ function retainKaratDolbyCapabilities(hal, hooks, enabled, event) {
     'c3e4add0fd6c7aff92bfac494615bac1928435879f3612bf1b6a1afc15725dfc',
     '24b5069902913b62f29a1d7dfc9beb514b1f0148870d5bd0e9a9a1d2567271e9',
     '4a80e3a54c0df04f21a1abd5b8776469cadbfb3251757c96f16f559231c71dac',
+    'f8110bc590df01a0d344f05126f31e96affb56bdf751cc43a25b78fb48b8a6c5',
+    '5c381b95e6df771216aef92035155f5127fe2e2db7dafbd37219d48f8c37f8e8',
   ];
   if (!fingerprints.includes(Checksum.compute('sha256', getter.readByteArray(6620))))
     throw new Error('Unsupported Karat audio capability getter');

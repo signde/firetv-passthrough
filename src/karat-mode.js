@@ -6,7 +6,7 @@ function karatBypassParameters(parameters) {
 
 function retainKaratBypass(hal, hooks, enabled, event) {
   const setter = hal.getExportByName('_ZN7android17AudioALSAHardware13setParametersERKNS_7String8E');
-  // Complete setter fingerprints from the already supported RS8145–RS8182 HALs.
+  // Complete setter fingerprints from the reviewed RS8145–RS8187 HALs.
   // Full HAL/SPDIF pairs are independently verified before this function runs.
   const fingerprints = [
     [5528, 'b4240d90a5b5eaacf1c7748e3dd2f16ca25049c22ed247392858bba099e3ed01'],
@@ -14,6 +14,8 @@ function retainKaratBypass(hal, hooks, enabled, event) {
     [5752, 'c0057b497acc35dbff72793ac208a88e60ea578cd521d02a49e34c606aee6acc'],
     [5752, '4ab93ef33d251d6182bf4fc7997bf9a4566a3916b51050ecdd2a434e9514fbf9'],
     [5752, 'e7a66e8ccdb23219ffb2542d546c498e1e823d9cc8cd516d0e538acadd896606'],
+    [5752, 'd8541533ad6a560b7688de2db5adfe809078227b3969a55fbc2b8128ac0bb765'],
+    [5752, 'd81ecfe23a83d43eb32f0fa52bbf94f51a2842c56a3fd7b4de425e77c07a78ad'],
   ];
   if (!fingerprints.some(([size, hash]) =>
     Checksum.compute('sha256', setter.readByteArray(size)) === hash))

@@ -31,7 +31,8 @@ if device=='karat':
     expected = {'RS8145.3070N','RS8149.3133N','RS8153.3202N','RS8155.3474N',
                 'RS8158.4105N','RS8160.3372N','RS8160.3380N','RS8166.3482N',
                 'RS8169.3556N','RS8174.3641N','RS8174.3648N','RS8180.3729N',
-                'RS8180.3739N','RS8182.3811N'}
+                'RS8180.3739N','RS8182.3811N','RS8185.3879N','RS8185.3891N',
+                'RS8185.3898N','RS8186.3977N','RS8187.4052N','RS8187.4055N'}
 paths = [line.split()[1] for line in next(iter(profiles.values())).splitlines()]
 cases = []
 for folder in sorted(corpus.iterdir()):
