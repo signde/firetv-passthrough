@@ -64,7 +64,7 @@ set_perm() { chmod "$4" "$1"; }
         result = self.install(TEST_ZYGISK='0')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Zygisk is off', result.stdout)
-        self.assertIn('Turn on Native-rate PCM over HDMI', result.stdout)
+        self.assertIn('Turn on Native-rate PCM', result.stdout)
         (self.ftav/'config.sh').write_text('ENABLE_NATIVE_RATE_PCM=1\n')
         result = self.install()
         self.assertNotIn('Zygisk is off', result.stdout)
@@ -98,6 +98,18 @@ set_perm() { chmod "$4" "$1"; }
                 (self.ftav/marker).touch()
             self.assertEqual(self.run_shell(boot).returncode, 0)
             self.assertEqual(active.exists(), expected, (setting, marker))
+
+    def test_opens_usb_dac_tracks_as_32_bit_only_with_direct_usb_on(self):
+        usb = self.module/'usb-direct'
+        for pcm, direct, marker, expected in ((1, 1, None, True), (1, 0, None, False), (1, None, None, False),
+                                              (1, 1, 'disable', False), (0, 1, None, False)):
+            (self.ftav/'disable').unlink(missing_ok=True)
+            (self.ftav/'config.sh').write_text(f'ENABLE_NATIVE_RATE_PCM={pcm}\n' +
+                                               ('' if direct is None else f'ENABLE_USB_DIRECT={direct}\n'))
+            if marker:
+                (self.ftav/marker).touch()
+            self.assertEqual(self.run_shell('sh "$MODPATH/post-fs-data.sh"').returncode, 0)
+            self.assertEqual(usb.exists(), expected, (pcm, direct, marker))
 
 
 unittest.main(argv=[__file__], verbosity=2)

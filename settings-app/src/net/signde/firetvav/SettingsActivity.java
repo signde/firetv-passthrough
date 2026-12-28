@@ -18,17 +18,22 @@ public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
         HDR10 = 13, DVBLACK = 14, LEVELS = 15, LEVEL5 = 16, LEVEL5_MENU = 17, LEVEL5_SUBTITLE = 18, LEVEL5_CROPPED = 19,
-        LEVEL6 = 20, VC1 = 21, FILTERS = 22, RESET = 23, UPDATES = 24;
+        LEVEL6 = 20, VC1 = 21, USB = 22, USB_VOLUME = 23, FILTERS = 24, RESET = 25, UPDATES = 26;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc"};
+        "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc",
+        "usb", "usbvol"};
+    // The rows from top to bottom.
+    private static final int[] ORDER = {0, 1, 2, 3, 4, 5, 6, PCM, MONO, HANDOFF, USB, USB_VOLUME, OVERLAY, CHROMA, BYPASS,
+        HDR10, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
-        "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
+        "Native-rate PCM", "Mono movie tracks", "Release when needed",
         "Developer Tools audio overlay", "Vertical chroma position", "Bypass deinterlacing for 4K",
         "Full HDR10 bit depth", "Correct Dolby Vision brightness",
         "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus",
         "Clear level 5 for subtitles", "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
-        "Enable VC-1 decoder", "Picture filters", "Restore picture defaults", "Updates"};
+        "Enable VC-1 decoder", "Direct USB DAC output", "USB DAC volume control",
+        "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -52,7 +57,7 @@ public final class SettingsActivity extends Activity {
     private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == BYPASS || i == RESET; }
     // The setting an option belongs to, or -1. It is drawn under that and shown only while that has a use for it.
     private static int parent(int i) {
-        return i == MONO || i == HANDOFF ? PCM : i == LEVEL5_MENU || i == LEVEL5_SUBTITLE ? LEVEL5 :
+        return i == MONO || i == HANDOFF || i == USB ? PCM : i == USB_VOLUME ? USB : i == LEVEL5_MENU || i == LEVEL5_SUBTITLE ? LEVEL5 :
             i == LEVEL5 || i == LEVEL5_CROPPED || i == LEVEL6 ? LEVELS : -1;
     }
     private static int depth(int i) { return parent(i) < 0 ? 0 : 1 + depth(parent(i)); }
@@ -82,12 +87,12 @@ public final class SettingsActivity extends Activity {
         scroll.addView(page); setContentView(scroll);
         title = text(32, LIGHT, true);
         page.addView(title);
-        for (int i = 0; i < rows.length; i++) {
+        for (int i : ORDER) {
             final int index = i;
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : filterRow(i) || depth(i) > 0 ? 72 : 76));
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : i == USB_VOLUME ? 90 : filterRow(i) || depth(i) > 0 ? 72 : 76));
             box.topMargin = dp(depth(i) > 0 ? 4 : 8);
             box.leftMargin = dp(40 * depth(i));
             page.addView(row, box);
@@ -212,6 +217,23 @@ public final class SettingsActivity extends Activity {
             "Apps like Wholphin Music, Spotify, VLC or VRT MAX hold native-rate output even after you leave them.\n" +
             "Forces a release only if another app wants it. If forced, they resume within ¼ second of the pause.\n" +
             "Reboot after changing.");
+        String usb = s[2+USB*2];
+        details[USB].setText(!available[USB] ? "Unavailable on this Fire OS build" :
+            usb.equals("noguard") ? "The USB audio fix could not start. Check the module log." :
+            usb.equals("starting") ? "Turns on once the audio runtime is ready, about a minute after boot" :
+            usb.equals("nocompanion") && selected[USB] ? "Most apps still play through Android’s mixer. " + (
+                companion.equals("none") ? "Install the Zygisk companion module." :
+                companion.equals("nozygisk") ? "Enable Zygisk and reboot." :
+                companion.equals("enabled") ? "Update the companion module." : "Reboot to enable the companion.") :
+            !usb.equals(s[1+USB*2]) ? "Reboot to apply" :
+            selected[USB] ? "Stereo music plays at its own rate. Other sounds are silent meanwhile." :
+            "A USB DAC gets everything resampled by Android’s mixer" +
+                (companion.equals("enabled") ? "" : ". Needs the Zygisk companion module."));
+        details[USB_VOLUME].setText(!s[2+USB_VOLUME*2].equals(s[1+USB_VOLUME*2]) ?
+            (selected[USB_VOLUME] ? "Reboot to apply. Starts low." :
+                "Reboot to apply. Always at full level then:\nturn the amplifier down first, and don’t use headphones.") :
+            selected[USB_VOLUME] ? "The remote’s volume buttons change the DAC’s level only.\nStarts low when switched on." :
+            "Line output, always at full level. Not for headphones.");
         String overlay = s[2+OVERLAY*2];
         details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
             overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :

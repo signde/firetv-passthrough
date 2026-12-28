@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""Direct USB output's boot part and Android's volume for a USB DAC (scripts/usb-direct.sh) in an isolated harness."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+# The parts of Android's USB audio list that the script changes, or must not.
+POLICY = '''<?xml version="1.0" encoding="UTF-8"?>
+<module name="usb" halVersion="2.0">
+    <mixPorts>
+        <mixPort name="usb_accessory output" role="source"/>
+        <mixPort name="usb_device output" role="source"/>
+        <mixPort name="usb_device input" role="sink"/>
+    </mixPorts>
+    <routes>
+        <route type="mix" sink="USB Host Out"
+               sources="usb_accessory output"/>
+        <route type="mix" sink="USB Device Out"
+               sources="usb_device output"/>
+        <route type="mix" sink="USB Headset Out"
+               sources="usb_device output"/>
+        <route type="mix" sink="usb_device input"
+               sources="USB Device In,USB Headset In"/>
+    </routes>
+</module>
+'''
+# Fire OS's commands, as far as the script uses them, on files in one folder: device, muted, <device> and more.
+STUBS = {
+    'getprop': '''case "$1" in
+    ro.product.device) echo "${TEST_PRODUCT:-gazelle}" ;;
+    sys.boot_completed) [ ! -e "$TEST/booting" ] && echo 1 ;;
+    highresaudio.enable) cat "$TEST/hires" 2>/dev/null ;;
+esac''',
+    'resetprop': '[ ! -e "$TEST/noprop" ] && echo "$*" >> "$TEST/resetprop"',
+    # Android's saved volumes are files too, with null for none. stuck: they can't be changed.
+    'settings': '''case "$1 $2" in
+    "get secure") cat "$TEST/told" ;;
+    "get system") [ -e "$TEST/unreadable" ] || cat "$TEST/$3" ;;
+    "put system") echo "$3=$4" >> "$TEST/settings"; [ -e "$TEST/stuck" ] || echo "$4" > "$TEST/$3" ;;
+    "delete system") echo "$3" >> "$TEST/settings"; [ -e "$TEST/stuck" ] || echo null > "$TEST/$3" ;;
+esac''',
+    'log': 'echo "$*" >> "$TEST/log"',
+    # Fire OS's equipment control, told whether a hearing aid is connected.
+    'am': '''[ "$*" = "broadcast -p com.amazon.tv.devicecontrol -a\
+ android.bluetooth.hearingaid.profile.action.CONNECTION_STATE_CHANGED --ei android.bluetooth.profile.extra.STATE $8" ] ||
+    echo "$*" >> "$TEST/told-wrong"
+[ -e "$TEST/deaf" ] || echo "$(($8 / 2))" > "$TEST/told"
+echo "$8" >> "$TEST/tells"''',
+    'chcon': '[ ! -e "$TEST/fails" ] && echo "$1" >> "$TEST/chcon"',
+    'mount': '[ "$1 $2" = "-o bind" ] && cp "$4" "$TEST/under" && cp "$3" "$4" && echo "$4" >> "$TEST/mounts"',
+    'umount': 'cp "$TEST/under" "$1" && echo "-$1" >> "$TEST/mounts"',
+    'dumpsys': '''echo x >> "$TEST/reads"
+cat <<EOF
+Stream volumes (device: index)
+- STREAM_RING:
+   Muted: false
+   Max: 30
+   Current: 4000 (usb_device): 9, 4000000 (usb_headset): 9, 40000000 (default): 15
+   Devices: usb_headset
+- STREAM_MUSIC:
+   Muted: $(cat "$TEST/muted")
+   Min: 0
+   Max: 30
+   Current: 400 (hdmi): 30, 4000 (usb_device): $(cat "$TEST/usb_device"), 4000000 (usb_headset): $(cat "$TEST/usb_headset"), 40000000 (default): 15
+   Devices: $(cat "$TEST/device")
+- STREAM_ALARM:
+   Muted: false
+   Max: 30
+   Devices: speaker
+EOF''',
+    'media': '''[ "$*" = "volume --stream 3 --set $5" ] || exit 1
+[ ! -e "$TEST/fails" ] || exit 1
+echo "$5" > "$TEST/$(cat "$TEST/device")"
+echo "$5" > "$TEST/volume_music_$(cat "$TEST/device")"
+echo "$5" >> "$TEST/sets"''',
+    'logcat': 'echo "$*" >> "$TEST/logcat"; exec cat "$TEST/changes"',
+    'busybox': '[ "$*" = "inotifyd - $TEST/dev/snd:nd $TEST/module:nd" ] || exit 1; exec cat "$TEST/plugged"',
+    'sleep': 'echo "$1" >> "$TEST/sleeps"; exec /bin/sleep 0.02',
+}
+ACTIVE = '<mixPort name="usb_device direct"/>'
+
+
+class UsbDirect(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='usb-direct-', ignore_cleanup_errors=True)
+        self.addCleanup(self.temp.cleanup)  # after the watcher
+        self.base = Path(self.temp.name)
+        self.module, self.bin = self.base/'module', self.base/'bin'
+        self.policy = self.base/'vendor/etc/usb_audio_policy_configuration.xml'
+        self.runtime = self.base/'runtime'
+        for folder in (self.module, self.bin, self.policy.parent, self.runtime, self.base/'dev', self.base/'proc/asound',
+                       self.base/'vendor/lib/hw'):
+            folder.mkdir(parents=True)
+        for name, text in STUBS.items():
+            (self.bin/name).write_text('#!/bin/sh\n' + text + '\n')
+            (self.bin/name).chmod(0o755)
+        script = (ROOT/'scripts/usb-direct.sh').read_text()
+        self.policy.write_text(POLICY)
+        files = re.findall(r'^([0-9a-f]{64})  (\S+)$', script, re.M)
+        self.assertEqual([name for _, name in files],
+                         ['$1', '/vendor/lib/hw/audio.usb.default.so', '/vendor/lib/libalsautils.so'])
+        for digest, name in files:
+            path = self.policy if name == '$1' else self.base/name[1:]
+            if name != '$1':
+                path.write_text(name)
+            script = script.replace(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        script = script.replace('/data/adb/magisk/busybox', str(self.bin/'busybox'))
+        script = re.sub(r'(?<![\w.$])/(vendor|dev(?!/null)|proc)/', lambda m: f'{self.base}/{m[1]}/', script)
+        (self.base/'usb-direct.sh').write_text(script)
+        self.config()
+        self.state(device='usb_headset', muted='false', usb_headset=15, usb_device=15, told='null',
+                   volume_music_usb_headset=15, volume_music_usb_device='null')
+        (self.base/'proc/asound/cards').write_text(' 1 [Pro            ]: USB-Audio - DAC\n')
+        self.env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'TEST': str(self.base)}
+
+    def tearDown(self):
+        self.assertEqual(self.read('told-wrong'), [])
+
+    def config(self, pcm=1, usb=1, control=1):
+        lines = [f'ENABLE_NATIVE_RATE_PCM={pcm}', f'ENABLE_USB_DIRECT={usb}', f'USB_VOLUME_CONTROL={control}']
+        (self.module/'config.sh').write_text(''.join(line + '\n' for line in lines if not line.endswith('None')))
+
+    def active(self, line=False):
+        """As after a boot with direct USB output on."""
+        self.config(control=0 if line else 1)
+        self.policy.write_text(ACTIVE + ('<!-- line output -->' if line else ''))
+
+    def state(self, **values):
+        for name, value in values.items():
+            (self.base/name).write_text(f'{value}\n')
+
+    def read(self, name):
+        path = self.base/name
+        return path.read_text().split('\n')[:-1] if path.exists() else []
+
+    def command(self, text):
+        return ['sh', '-c', f'. "{self.base}/usb-direct.sh"; {text}', 'sh', str(self.module), str(self.runtime)]
+
+    def shell(self, text, code=0, **env):
+        run = subprocess.run(self.command(text), env={**self.env, **env}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, code, run.stderr)
+        self.assertEqual(run.stderr, '')
+        return run.stdout.strip()
+
+    def started(self):
+        return (self.module/'usb-volume').exists()
+
+    def saved(self):
+        return self.read('volume_music_usb_headset') + self.read('volume_music_usb_device')
+
+    def record(self):
+        path = self.module/'usb-volume-before'
+        return path.read_text().split() if path.exists() else None
+
+    BEFORE = ['volume_music_usb_headset=15', 'volume_music_usb_device=null']
+
+    # ---- at boot
+    def test_adds_a_direct_output_for_both_kinds_of_usb_dac(self):
+        for control, line in ((1, False), (None, False), (0, True)):
+            self.policy.write_text(POLICY)
+            self.config(control=control)
+            self.shell('usb_direct_start "$1"')
+            tree = ET.fromstring(self.policy.read_text())
+            ports = [port.attrib for port in tree.iter('mixPort')]
+            self.assertEqual(ports.pop(2), {'name': 'usb_device direct', 'role': 'source', 'flags': 'AUDIO_OUTPUT_FLAG_DIRECT'})
+            # 32-bit for every DAC, the rates of the one that is there, and stereo only. No 16-bit or float, which Amazon
+            # Music would play direct before the audio runtime is ready.
+            self.assertEqual([profile.attrib for profile in tree.iter('profile')],
+                             [{'name': '', 'format': 'AUDIO_FORMAT_PCM_' + bits, 'channelMasks': 'AUDIO_CHANNEL_OUT_STEREO'}
+                              for bits in ('32_BIT', '24_BIT_PACKED', '8_24_BIT')])
+            self.assertEqual(ports, [port.attrib for port in ET.fromstring(POLICY).iter('mixPort')])
+            self.assertEqual({route.get('sink'): route.get('sources') for route in tree.iter('route')},
+                             {'USB Host Out': 'usb_accessory output',
+                              'USB Device Out': 'usb_device output,usb_device direct',
+                              'USB Headset Out': 'usb_device output,usb_device direct',
+                              'usb_device input': 'USB Device In,USB Headset In'})
+            self.assertEqual('<!-- line output -->' in self.policy.read_text(), line)
+            self.shell('usb_direct_active')
+            self.shell('usb_line_output', code=0 if line else 1)
+        self.assertEqual(self.read('resetprop'), ['-n audio.safemedia.bypass true'] * 3)
+        self.assertEqual(self.read('chcon'), ['u:object_r:vendor_configs_file:s0'] * 3)
+        self.assertEqual(list((self.base/'dev').iterdir()), [], 'no copies left')
+
+    def unchanged(self):
+        self.assertEqual(self.policy.read_text(), POLICY)
+        self.assertEqual((self.read('mounts'), self.read('resetprop'), list((self.base/'dev').iterdir())), ([], [], []))
+
+    def test_off_changes_nothing(self):
+        for pcm, usb in ((0, 1), (1, 0), (1, None)):
+            self.config(pcm=pcm, usb=usb)
+            self.shell('usb_direct_start "$1"')
+            self.unchanged()
+        self.config()
+        for name in ('disable', 'remove'):
+            (self.module/name).touch()
+            self.shell('usb_direct_start "$1"')
+            self.unchanged()
+            (self.module/name).unlink()
+
+    def test_unknown_firmware_changes_nothing(self):
+        self.shell('usb_direct_start "$1"', code=1, TEST_PRODUCT='karat')
+        self.unchanged()
+        for name in ('lib/hw/audio.usb.default.so', 'lib/libalsautils.so'):
+            path = self.base/'vendor'/name
+            before = path.read_bytes()
+            path.write_bytes(before + b'x')
+            self.shell('usb_direct_start "$1"', code=1)
+            self.unchanged()
+            self.assertEqual(self.shell('usb_direct_status "$1" "$2"'), 'unavailable,unavailable')
+            path.write_bytes(before)
+        self.policy.write_text(POLICY + '\n')
+        self.shell('usb_direct_start "$1"', code=1)
+        self.assertEqual((self.read('mounts'), self.read('resetprop')), ([], []))
+
+    def test_a_failure_leaves_the_volume_limit(self):
+        self.state(fails=1)
+        self.shell('usb_direct_start "$1"', code=1)
+        self.unchanged()
+
+    def test_a_limit_that_stays_leaves_no_direct_output(self):
+        self.state(noprop=1)
+        self.shell('usb_direct_start "$1"', code=1)
+        self.assertEqual((self.policy.read_text(), self.read('mounts')), (POLICY, [str(self.policy), f'-{self.policy}']))
+        self.assertEqual(list((self.base/'dev').iterdir()), [])
+
+    # ---- for the app
+    def test_status(self):
+        status = 'usb_direct_status "$1" "$2"'
+        for control in (1, 0):
+            self.config(usb=0, control=control)
+            self.assertEqual(self.shell(status), f'0,{control}')
+        self.config(control=None)
+        self.assertEqual(self.shell(status), '0,1')
+        for line in (False, True):
+            self.active(line)
+            for name in ('ready', 'usb-guard'):
+                (self.runtime/name).unlink(missing_ok=True)
+            volume = 0 if line else 1
+            self.assertEqual(self.shell(status), f'starting,{volume}')
+            (self.runtime/'ready').touch()
+            self.assertEqual(self.shell(status), f'noguard,{volume}')
+            (self.runtime/'usb-guard').touch()
+            # Without Fire OS's hi-res path there is no direct output: the runtime may have ended for good.
+            self.state(hires='')
+            self.assertEqual(self.shell(status), f'0,{volume}')
+            self.state(hires=1)
+            self.assertEqual(self.shell(status), f'1,{volume}')
+        self.policy.write_text(POLICY)
+        self.assertEqual(self.shell(status, TEST_PRODUCT='karat'), 'unavailable,unavailable')
+
+    # ---- Android's saved volumes
+    def test_switching_on_saves_a_low_volume_for_the_next_boot(self):
+        for control in (1, 0, None):
+            (self.module/'usb-volume').touch()
+            (self.base/'settings').unlink(missing_ok=True)
+            self.config(control=control)
+            self.shell('usb_volume_switched "$1"')
+            self.assertEqual(self.read('settings'), ['volume_music_usb_headset=4', 'volume_music_usb_device=4'])
+            self.assertFalse(self.started())
+            # What they were before the first change is kept, however often it is switched.
+            self.assertEqual(self.record(), self.BEFORE)
+
+    def test_switching_off_puts_the_volumes_back(self):
+        for options in (dict(pcm=0), dict(usb=0), dict(usb=0, control=0), 'disable', 'remove'):
+            for device, sets in (('hdmi', []), ('usb_headset', ['15']), ('usb_device', ['4'])):
+                self.state(device=device, told=1)
+                self.config()
+                self.shell('usb_volume_switched "$1"; usb_volume_check "$1"', code=1 if device == 'hdmi' else 0)
+                (self.base/'sets').unlink(missing_ok=True)
+                if isinstance(options, dict):
+                    self.config(**options)
+                else:
+                    (self.module/options).touch()
+                self.shell('usb_volume_switched "$1"')
+                self.assertEqual(self.saved(), ['15', 'null'], (options, device))
+                # Android itself saves the volume that is in use, so that is set first.
+                self.assertEqual((self.read('sets'), self.read('told'), self.started()), (sets, ['0'], False))
+                self.assertEqual(self.record(), self.BEFORE, 'for the next boot')
+                # Until then nothing here changes the volume any more.
+                self.shell('usb_volume_check "$1"', code=1)
+                self.assertEqual(self.saved(), ['15', 'null'])
+                for name in ('disable', 'remove', 'usb-volume-before'):
+                    (self.module/name).unlink(missing_ok=True)
+
+    def test_never_switched_on_nothing_to_put_back(self):
+        self.config(usb=0)
+        self.shell('usb_volume_switched "$1"; usb_volume_run "$1"')
+        self.assertEqual((self.read('settings'), self.read('sets'), self.read('tells'), self.read('log')), ([], [], [], []))
+
+    def test_volumes_that_cannot_be_read_are_not_changed(self):
+        self.state(unreadable=1)
+        self.shell('usb_volume_switched "$1"', code=1)
+        self.assertEqual((self.read('settings'), self.record()), ([], None))
+
+    def test_the_record_stays_until_the_volumes_are_back(self):
+        self.shell('usb_volume_switched "$1"')
+        self.config(usb=0)
+        self.state(stuck=1, device='hdmi')
+        self.shell('usb_volume_switched "$1"', code=1)
+        for command in ('usb_volume_finish', 'usb_volume_run'):  # and at the next boot
+            self.shell(f'{command} "$1"')
+            self.assertEqual((self.saved(), self.record()), (['4', '4'], self.BEFORE))
+        self.assertEqual(self.read('log'), ['-t FireTVAV Could not put back the volume of a USB DAC; kept its record to try again'] * 2)
+        (self.base/'stuck').unlink()
+        self.shell('usb_volume_run "$1"')
+        self.assertEqual((self.saved(), self.record(), len(self.read('log'))), (['15', 'null'], None, 2))
+
+    def test_a_boot_without_direct_output_puts_the_volumes_back(self):
+        """Switched off in config.sh by hand, or the first boot of a Fire OS that it isn't made for."""
+        self.shell('usb_volume_switched "$1"')
+        self.state(device='hdmi', booting=1)
+        process = subprocess.Popen(self.command('usb_volume_run "$1"'), env=self.env)
+        self.addCleanup(process.wait)
+        self.until(lambda: len(self.read('sleeps')) > 2, 'waits for the boot')
+        self.assertEqual(self.saved(), ['4', '4'])
+        (self.base/'booting').unlink()
+        self.assertEqual(process.wait(5), 0)
+        self.assertEqual((self.saved(), self.record()), (['15', 'null'], None))
+
+    def test_from_a_computer(self):
+        folder = self.module/'scripts'
+        folder.mkdir()
+        (folder/'usb-direct.sh').write_text((self.base/'usb-direct.sh').read_text())
+
+        def run(word, code=0):
+            done = subprocess.run(['sh', str(folder/'usb-direct.sh'), word], env=self.env, capture_output=True, text=True, timeout=10)
+            self.assertEqual((done.returncode, done.stderr), (code, ''))
+            return done.stdout.strip(), (self.module/'config.sh').read_text().split()
+        self.config(usb=0)
+        for word, usb, control, saved in (('on', 1, 1, ['4', '4']), ('line', 1, 0, ['4', '4']), ('volume', 1, 1, ['4', '4']),
+                                          ('off', 0, 1, ['15', 'null'])):
+            self.assertEqual(run(word), ('Reboot to apply.', ['ENABLE_NATIVE_RATE_PCM=1', f'ENABLE_USB_DIRECT={usb}',
+                                                              f'USB_VOLUME_CONTROL={control}']))
+            self.assertEqual(self.saved(), saved, word)
+        self.assertEqual(run('x', 2)[0], 'usb-direct.sh on|off|line|volume')
+        self.state(stuck=1, device='hdmi', volume_music_usb_headset=4)
+        self.assertEqual(run('off', 1)[0], 'Could not change it.')
+        # Read by the other scripts, it does nothing by itself.
+        self.assertEqual(self.shell(':'), '')
+
+    # ---- the volume
+    def test_starts_low_once(self):
+        self.active()
+        for device in ('usb_headset', 'usb_device'):
+            self.state(device=device)
+            self.shell('usb_volume_check "$1"')
+            self.assertEqual(self.read(device), ['4'])
+            self.assertTrue(self.started())
+            # From then on it is the user's.
+            self.state(**{device: 22})
+            self.shell('usb_volume_check "$1"')
+            self.assertEqual(self.read(device), ['22'])
+            (self.module/'usb-volume').unlink()
+        self.assertEqual(self.read('sets'), ['4', '4'])
+
+    def test_a_volume_below_the_start_is_kept(self):
+        self.active()
+        self.state(usb_headset=2)
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('sets'), self.started()), ([], True))
+
+    def test_line_output_is_held_at_the_top(self):
+        self.active(line=True)
+        for level in (15, 29, 0):
+            self.state(usb_headset=level)
+            self.shell('usb_volume_check "$1"')
+            self.shell('usb_volume_check "$1"')
+        self.assertEqual(self.read('sets'), ['30'] * 3)
+        # Volume control switched on since the boot: the low volume for the next one stays.
+        self.config(control=1)
+        self.state(usb_headset=12)
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual(self.read('sets'), ['30'] * 3)
+        self.config(control=0)
+        # Muted stays muted.
+        self.state(usb_headset=12, muted='true')
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual(self.read('usb_headset'), ['12'])
+
+    def test_volume_control_after_a_line_output_starts_low_again(self):
+        self.active()
+        self.shell('usb_volume_check "$1"')
+        self.active(line=True)
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('usb_headset'), self.started()), (['30'], False))
+        self.active()
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('usb_headset'), self.started()), (['4'], True))
+
+    def test_only_while_music_goes_to_a_usb_dac(self):
+        for device in ('hdmi', 'bt_a2dp', 'usb_accessory', 'usb_headset hdmi', ''):
+            for line in (False, True):
+                self.active(line)
+                self.state(device=device)
+                self.shell('usb_volume_check "$1"', code=1)
+                self.assertEqual((self.read('sets'), self.started()), ([], False))
+
+    def test_a_volume_that_could_not_be_set_is_tried_again(self):
+        self.state(fails=1)
+        for line in (False, True):
+            self.active(line)
+            self.shell('usb_volume_check "$1"', code=1)
+            self.assertFalse(self.started())
+
+    # ---- the remote
+    def test_the_buttons_leave_the_display_alone_only_with_volume_control(self):
+        self.active()
+        for _ in range(2):
+            self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('told'), self.read('tells')), (['1'], ['2']), 'told once')
+        self.active(line=True)
+        for _ in range(2):
+            self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('told'), self.read('tells')), (['0'], ['2', '0']))
+
+    def test_fire_os_never_told_is_left_alone(self):
+        self.active(line=True)
+        for told in ('null', '0'):
+            self.state(told=told)
+            self.shell('usb_volume_check "$1"; usb_remote 0')
+        self.assertEqual(self.read('tells'), [])
+
+    def test_a_remote_that_could_not_be_told_does_not_stop_the_volume(self):
+        self.active()
+        self.state(deaf=1)
+        self.shell('usb_volume_check "$1"')
+        self.assertEqual((self.read('usb_headset'), self.started()), (['4'], True))
+
+    # ---- the watcher
+    def start(self):
+        for name in ('changes', 'plugged'):
+            os.mkfifo(self.base/name)
+        process = subprocess.Popen(self.command('usb_volume_run "$1"'), env=self.env)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.terminate)
+        return process
+
+    def feed(self, name):
+        """Opens one of its two pipes, also if it isn't there to read: the test then fails instead of waiting for it."""
+        return os.fdopen(os.open(self.base/name, os.O_RDWR), 'w')
+
+    def until(self, condition, message):
+        end = time.time() + 5
+        while not condition():
+            self.assertLess(time.time(), end, message)
+            time.sleep(0.01)
+
+    def checks(self, number, message):
+        """After that many looks at the volume in all, and what they led to."""
+        self.until(lambda: len(self.read('reads')) >= number, message)
+        time.sleep(0.2)
+        self.assertEqual(len(self.read('reads')), number, message)
+
+    def test_line_output_goes_back_to_the_top_after_each_button(self):
+        self.active(line=True)
+        (self.module/'usb-volume').touch()  # from before it was one
+        process = self.start()
+        with self.feed('changes') as changes, self.feed('plugged') as plugged:
+            self.checks(5, 'at the start')
+            self.assertEqual(self.read('sets'), ['30'])
+            for number, level in enumerate((29, 28, 0), 2):
+                self.state(usb_headset=level)
+                print(f'[3,30,{level},30,android]', file=changes, flush=True)
+                self.until(lambda: self.read('sets') == ['30'] * number, level)
+            # Other streams, apps and sound devices are nothing to it, and its own change needs nothing.
+            time.sleep(0.2)
+            reads = len(self.read('reads'))
+            print('[2,5,6,30,android]\n[0,2361,10143,com.amazon.tv.devicecontrolsettings,activity,x]', file=changes, flush=True)
+            print('n\t/dev/snd\tpcmC1D0c\nn\t/dev/snd\tcontrolC1\nd\t/dev/snd\tpcmC1D0c', file=plugged, flush=True)
+            print('[3,29,30,30,com.android.shell]', file=changes, flush=True)
+            self.checks(reads + 1, 'one check')
+            self.assertEqual(len(self.read('sets')), 4)
+            self.assertEqual(self.read('logcat'), ['-b events -b system -v raw -T 1 -s volume_changed am_proc_start UsbAlsaDevice'])
+            self.assertEqual(self.read('tells'), [])
+            process.terminate()
+            process.wait(5)
+        self.assertEqual(list((self.base/'dev').iterdir()), [])
+        self.assertEqual(self.record(), self.BEFORE)
+
+    def test_disabled_or_removed_in_magisk(self):
+        self.active(line=True)
+        self.start()
+        folder = self.module
+        with self.feed('changes') as changes, self.feed('plugged') as plugged:
+            self.until(lambda: self.saved() == ['30', 'null'], 'line output')
+            for name in ('disable', 'remove'):
+                (folder/name).touch()
+                print(f'n\t{folder}\t{name}', file=plugged, flush=True)
+                # Nothing of the module runs at the next boot, so this is the last time.
+                self.until(lambda: self.record() is None, name)
+                self.assertEqual((self.saved(), self.read('usb_headset')), (['15', 'null'], ['15']))
+                print('[3,15,14,30,android]', file=changes, flush=True)
+                time.sleep(0.2)
+                self.assertEqual(self.read('usb_headset'), ['15'], 'not held any more')
+                # Taken back before that.
+                (folder/name).unlink()
+                print(f'd\t{folder}\t{name}', file=plugged, flush=True)
+                self.until(lambda: self.read('usb_headset') == ['30'] and self.record() == self.BEFORE, 'a line output again')
+            # Other files of the module are nothing to it.
+            time.sleep(0.2)
+            reads = len(self.read('reads'))
+            print(f'n\t{folder}\tupdate\nn\t{folder}\tconfig.shAbCdEf', file=plugged, flush=True)
+            time.sleep(0.2)
+            self.assertEqual((len(self.read('reads')), self.record()), (reads, self.BEFORE))
+
+    def test_a_dac_that_is_there_at_boot_starts_low(self):
+        self.active()
+        self.state(booting=1, device='hdmi', told=1)
+        self.start()
+        self.until(lambda: len(self.read('sleeps')) > 2, 'waits for the boot')
+        self.assertEqual(self.read('reads'), [])
+        (self.base/'booting').unlink()
+        with self.feed('changes'), self.feed('plugged'):
+            # Android takes a moment to send music to it.
+            self.until(lambda: len(self.read('reads')) > 2, 'tries again')
+            self.assertEqual((self.read('sets'), self.read('tells')), ([], []))
+            self.state(device='usb_headset')
+            self.until(self.started, 'starts low')
+            self.assertEqual((self.read('usb_headset'), self.read('tells')), (['4'], []))
+
+    def test_a_dac_plugged_in_and_out(self):
+        self.active()
+        cards = self.base/'proc/asound/cards'
+        dac, none = cards.read_text(), ' 0 [AMLAUGESOUND   ]: AML-AUGESOUND\n'
+        self.state(device='hdmi', told=1)  # from before the boot
+        cards.write_text(none)
+        self.start()
+        with self.feed('changes') as changes, self.feed('plugged') as plugged:
+            self.until(lambda: self.read('tells') == ['0'], 'the remote is Fire OS\'s without one')
+            print('[3,30,29,30,android]', file=changes, flush=True)  # HDMI's volume
+            self.checks(5, 'a check after a change')
+            self.assertEqual((self.read('sets'), self.read('tells')), ([], ['0']))
+            cards.write_text(dac)
+            self.state(device='usb_headset')
+            print('n\t/dev/snd\tpcmC1D0p', file=plugged, flush=True)
+            self.until(lambda: self.read('told') == ['1'] and self.started(), 'plugged in')
+            self.assertEqual(self.read('usb_headset'), ['4'])
+            time.sleep(0.3)
+            # From then on the volume is the user's, and a change of it needs nothing.
+            reads = len(self.read('reads'))
+            self.state(usb_headset=22)
+            print('[3,21,22,30,android]', file=changes, flush=True)
+            time.sleep(0.2)
+            self.assertEqual((len(self.read('reads')), self.read('sets')), (reads, ['4']))
+            cards.write_text(none)
+            self.state(device='hdmi')
+            print('d\t/dev/snd\tpcmC1D0p', file=plugged, flush=True)
+            self.until(lambda: self.read('tells') == ['0', '2', '0'], 'unplugged')
+            cards.write_text(dac)
+            self.state(device='usb_headset')
+            print('n\t/dev/snd\tpcmC1D0p', file=plugged, flush=True)
+            self.until(lambda: self.read('tells') == ['0', '2', '0', '2'], 'plugged in again')
+            self.assertEqual((self.read('usb_headset'), self.read('tells')), (['22'], ['0', '2', '0', '2']))
+
+    def test_an_adapter_with_a_jack(self):
+        for line in (False, True):
+            with self.subTest(line=line):
+                self.tearDown()
+                self.temp.cleanup()
+                self.setUp()
+                self.active(line)
+                self.state(device='hdmi')
+                process = self.start()
+                with self.feed('changes') as changes, self.feed('plugged') as plugged:
+                    # The adapter is there, but its jack is empty: music doesn't go to it, however often one looks.
+                    self.checks(19, 'an empty jack')
+                    print('n\t/dev/snd\tpcmC1D0p', file=plugged, flush=True)
+                    self.checks(38, 'an empty jack, plugged in now')
+                    self.assertEqual((self.read('sets'), self.read('tells')), ([], []))
+                    # Much later, headphones or an amplifier in the jack. Android takes a moment.
+                    print('INPUT JACK connected: true\nOUTPUT JACK connected: true', file=changes, flush=True)
+                    self.until(lambda: len(self.read('reads')) > 40, 'looks for it')
+                    self.state(device='usb_headset')
+                    self.until(lambda: self.read('sets') == (['30'] if line else ['4']), 'in use')
+                    self.assertEqual(self.read('told'), ['null'] if line else ['1'])
+                    time.sleep(0.3)
+                    # Out again, with the adapter still there: the remote is Fire OS's again.
+                    print('OUTPUT JACK connected: false', file=changes, flush=True)
+                    self.state(device='hdmi')
+                    self.until(lambda: self.read('tells') == ([] if line else ['2', '0']), 'the jack is empty again')
+                    time.sleep(0.3)
+                    self.assertEqual(self.read('sets'), ['30'] if line else ['4'])
+                    process.terminate()
+                    process.wait(5)
+
+    def test_android_notices_later_that_a_dac_is_gone(self):
+        self.active()
+        self.start()
+        with self.feed('changes'), self.feed('plugged') as plugged:
+            self.checks(5, 'plugged in')
+            self.assertEqual(self.read('told'), ['1'])
+            print('d\t/dev/snd\tpcmC1D0p', file=plugged, flush=True)
+            self.until(lambda: len(self.read('reads')) == 7, 'still there')
+            self.state(device='hdmi')
+            self.until(lambda: self.read('told') == ['0'], 'gone')
+
+    def test_equipment_control_is_told_again_when_it_forgets(self):
+        self.active()
+        self.start()
+        with self.feed('changes') as changes, self.feed('plugged'):
+            self.checks(5, 'at the start')
+            self.assertEqual(self.read('told'), ['1'])
+            for number, app in enumerate(('com.amazon.tv.devicecontrol', 'com.android.bluetooth'), 2):
+                self.state(told=0)
+                time.sleep(0.2)
+                self.assertEqual(self.read('told'), ['0'])
+                print(f'[0,2361,10143,{app},restart,{app}]', file=changes, flush=True)
+                self.until(lambda: self.read('tells') == ['2'] * number, app)
+                time.sleep(0.2)
+
+    def test_a_dac_that_music_never_goes_to_is_given_up(self):
+        self.active()
+        self.state(device='bt_a2dp')
+        self.shell('usb_volume_settle "$1"')
+        self.assertEqual((len(self.read('reads')), self.read('sets'), self.read('tells')), (15, [], []))
+
+    def test_without_a_dac_the_remote_is_fire_os_s_at_once(self):
+        self.active()
+        self.state(told=1)
+        (self.base/'proc/asound/cards').write_text(' 0 [AMLAUGESOUND   ]: AML-AUGESOUND\n')
+        self.shell('usb_volume_settle "$1"')
+        self.assertEqual((self.read('told'), self.read('reads')), (['0'], []))
+
+    def test_nothing_to_watch(self):
+        self.shell('usb_volume_run "$1"')
+        self.assertEqual((self.read('logcat'), self.read('reads'), self.read('sets'), self.read('tells')), ([], [], [], []))
+
+unittest.main(argv=[__file__], verbosity=2)

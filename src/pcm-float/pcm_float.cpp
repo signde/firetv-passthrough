@@ -14,7 +14,11 @@
 // - Mono, 16-bit or float, at 44.1 to 192 kHz: float stereo with the same samples left and right. With
 //   MONO_MOVIE_CENTER=1 in the module's config.sh, a movie track (content type movie) while music plays to HDMI goes
 //   to the center channel of float 5.1 instead, the other channels silent, as a receiver plays a 1.0 film track.
-// Only while the property is set: a track opened without it is left as it is. If the float track can't be opened,
+// A USB DAC takes no float. With direct USB output on in Fire TV AV, while music plays to a USB DAC, these tracks open
+// as 32-bit instead, and so does an app's own 16-bit or float stereo at 44.1 to 192 kHz: a 16-bit sample is the top half
+// of a 32-bit one, and a float sample is exact down to 32 bits. With it off they open as float there too, for
+// Android's mixer.
+// Only while the property is set: a track opened without it is left as it is. If the converted track can't be opened,
 // the track is opened as the app asked. Java's AudioTrack still sees the track it asked for. JNI release and
 // finalize forget the track. Every other track passes through untouched. The library unloads itself from each app
 // before anything is hooked unless the module's post-fs-data.sh found Native-rate PCM on in Fire TV AV at boot.
@@ -71,6 +75,7 @@ namespace {
 
 // system/audio.h (Android 9)
 constexpr uint32_t kFormatPcm16 = 0x1;
+constexpr uint32_t kFormatPcm32 = 0x3;
 constexpr uint32_t kFormatPcmFloat = 0x5;
 constexpr uint32_t kChannelOutMono = 0x1, kChannelOutStereo = 0x3, kChannelOut5Point1 = 0x3f;
 constexpr int kStreamMusic = 3;
@@ -78,6 +83,7 @@ constexpr uint32_t kDeviceOutHdmi = 0x400;
 // Outputs Android's audio policy prefers over HDMI when they are connected: wired headset and headphones,
 // Bluetooth A2DP, USB accessory, device and headset, hearing aid.
 constexpr uint32_t kDeviceOutPersonal = 0x4 | 0x8 | 0x80 | 0x100 | 0x200 | 0x2000 | 0x4000 | 0x4000000 | 0x8000000;
+constexpr uint32_t kDeviceOutUsbDac = 0x4000 | 0x4000000;  // USB device and headset (a DAC with a microphone input)
 constexpr uint32_t kUsageMedia = 1;
 constexpr uint32_t kContentUnknown = 0, kContentMusic = 2, kContentMovie = 3;
 constexpr uint32_t kAttrFlagHwAvSync = 0x10, kAttrFlagLowLatency = 0x100;
@@ -155,8 +161,9 @@ jfieldID nativeTrackField = nullptr;
 char processName[128] = "?";
 bool monoCenter = false;  // MONO_MOVIE_CENTER, read when the app starts
 bool handoff = false;     // HIRES_HANDOFF, the same
+bool usbDirect = false;   // direct USB output, on in Fire TV AV at boot
 
-// How a converted track's writes are turned into the float track that was opened.
+// How a converted track's writes are turned into the float or, for a USB DAC, 32-bit track that was opened.
 enum Kind : uint8_t {
     kNone = 0,
     kStereo16,         // 16-bit stereo -> float stereo
@@ -164,14 +171,26 @@ enum Kind : uint8_t {
     kMonoFloatStereo,  // float mono -> float stereo, same sample left and right
     kMono16Center,     // 16-bit mono -> float 5.1, center only
     kMonoFloatCenter,  // float mono -> float 5.1, center only
+    kStereo16Usb,      // 16-bit stereo -> 32-bit stereo
+    kMono16Usb,        // 16-bit mono -> 32-bit stereo, same sample left and right
+    kMonoFloatUsb,     // float mono -> 32-bit stereo, same sample left and right
+    kStereoFloatUsb,   // float stereo -> 32-bit stereo
 };
 
 size_t inFrameBytes(Kind kind) {
-    return kind == kStereo16 || kind == kMonoFloatStereo || kind == kMonoFloatCenter ? 4 : 2;
+    switch (kind) {
+        case kMono16Stereo:
+        case kMono16Center:
+        case kMono16Usb: return 2;
+        case kStereoFloatUsb: return 8;
+        default: return 4;
+    }
 }
 int outChannels(Kind kind) { return kind == kMono16Center || kind == kMonoFloatCenter ? 6 : 2; }
+uint32_t outFormat(Kind kind) { return kind >= kStereo16Usb ? kFormatPcm32 : kFormatPcmFloat; }
+constexpr size_t kOutSampleBytes = 4;  // float and 32-bit
 
-// The native AudioTracks this process opened as float, with their kind. A track is added by set() and removed by
+// The native AudioTracks this process opened converted, with their kind. A track is added by set() and removed by
 // JNI release or finalize; set() also clears a reused address. When the table is full, new tracks are left as they
 // are.
 constexpr int kSlots = 256;
@@ -248,6 +267,11 @@ bool musicOnHdmi() {
     return (devices & kDeviceOutHdmi) && !(devices & kDeviceOutPersonal);
 }
 
+// True when music plays to a USB DAC that direct USB output serves.
+bool musicOnUsbDac() {
+    return usbDirect && origDevicesForStream != nullptr && (origDevicesForStream(kStreamMusic) & kDeviceOutUsbDac);
+}
+
 // A media track: usage media, content unknown, music or movie, and no hardware A/V sync or low latency asked for.
 bool mediaAttributes(const audio_attributes_t *attributes) {
     if (attributes == nullptr || attributes->usage != kUsageMedia) return false;
@@ -261,9 +285,16 @@ bool mediaAttributes(const audio_attributes_t *attributes) {
 Kind formatKind(uint32_t sampleRate, uint32_t format, uint32_t channelMask, bool movie) {
     bool mono = channelMask == kChannelOutMono && (format == kFormatPcm16 || format == kFormatPcmFloat) &&
                 hiResRate(sampleRate);
-    bool stereo = channelMask == kChannelOutStereo && format == kFormatPcm16 &&
-                  (sampleRate == 44100 || sampleRate == 48000);
+    bool stereo = channelMask == kChannelOutStereo && (format == kFormatPcm16 || format == kFormatPcmFloat) &&
+                  hiResRate(sampleRate);
+    // Float stereo and 16-bit above 48 kHz take the hi-res path to HDMI by themselves. A USB DAC's takes neither.
+    bool byItself = stereo && (format == kFormatPcmFloat || sampleRate > 48000);
     if ((!mono && !stereo) || !hiResEnabled()) return kNone;
+    if (musicOnUsbDac()) {
+        if (mono) return format == kFormatPcm16 ? kMono16Usb : kMonoFloatUsb;
+        return format == kFormatPcm16 ? kStereo16Usb : kStereoFloatUsb;
+    }
+    if (byItself) return kNone;
     if (stereo) return kStereo16;
     bool center = monoCenter && movie && musicOnHdmi();
     if (format == kFormatPcm16) return center ? kMono16Center : kMono16Stereo;
@@ -622,7 +653,7 @@ void takeBackHiRes(void *track, uint32_t sampleRate) {
          back ? "back on the hi-res output" : "still on the mixer");
 }
 
-bool canTakeBack() { return hiResEnabled() && musicOnHdmi(); }
+bool canTakeBack() { return hiResEnabled() && (musicOnHdmi() || musicOnUsbDac()); }
 
 int hookedStart(void *self) {
     uint32_t takeBack = 0;
@@ -713,7 +744,7 @@ Kind qualifies(uint32_t sampleRate, uint32_t format, uint32_t channelMask, uint3
     if (flags != 0 || transferType != kTransferSync) return kNone;
     if (sharedBuffer != nullptr && *sharedBuffer != nullptr) return kNone;
     if (!mediaAttributes(attributes)) return kNone;
-    // Never open a float track unless its writes will be converted.
+    // Never open a converted track unless its writes will be converted.
     if (origWrite == nullptr) return kNone;
     return formatKind(sampleRate, format, channelMask, attributes->content_type == kContentMovie);
 }
@@ -725,6 +756,10 @@ const char *describe(Kind kind) {
         case kMonoFloatStereo: return "float mono media track opened as float stereo (left and right)";
         case kMono16Center: return "16-bit mono movie track opened as float 5.1 (center)";
         case kMonoFloatCenter: return "float mono movie track opened as float 5.1 (center)";
+        case kStereo16Usb: return "16-bit stereo media track opened as 32-bit";
+        case kMono16Usb: return "16-bit mono media track opened as 32-bit stereo (left and right)";
+        case kMonoFloatUsb: return "float mono media track opened as 32-bit stereo (left and right)";
+        case kStereoFloatUsb: return "float stereo media track opened as 32-bit";
         default: return "?";
     }
 }
@@ -743,13 +778,13 @@ int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, 
         if (slot == nullptr) LOGW("%s: too many open tracks, leaving a track as it is", processName);
     }
     uint32_t mask = slot == nullptr ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
-    bool hiRes = hiResLayout(sampleRate, slot == nullptr ? format : kFormatPcmFloat, mask) &&
+    bool hiRes = hiResLayout(sampleRate, slot == nullptr ? format : outFormat(kind), mask) &&
                  (flags & ~kPerformanceFlags) == 0 && mediaAttributes(attributes) && hiResEnabled();
     bool canRebuild = transferType == kTransferSync && !doNotReconnect;
     if (hiRes) askForHiRes();
     if (slot != nullptr) {
         // frameCount and notificationFrames count frames, which stay the same.
-        int status = origSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, flags, cbf, user,
+        int status = origSet(self, streamType, sampleRate, outFormat(kind), mask, frameCount, flags, cbf, user,
                              notificationFrames, sharedBuffer, threadCanCallJava, sessionId, transferType, offloadInfo,
                              uid, pid, attributes, doNotReconnect, maxRequiredSpeed, selectedDeviceId);
         if (status == 0) {
@@ -758,7 +793,7 @@ int hookedSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, 
             return status;
         }
         slot->store(nullptr, std::memory_order_release);
-        LOGW("%s: opening a %u Hz float track failed (%d), opening it as the app asked", processName, sampleRate,
+        LOGW("%s: opening a %u Hz converted track failed (%d), opening it as the app asked", processName, sampleRate,
              status);
         // set() keeps no track when it fails (AudioTrack's mAudioTrack stays null), so it can run again.
         hiRes = false;
@@ -806,9 +841,20 @@ float *scratchFor(size_t samples) {
     return scratch->data;
 }
 
-void convert(Kind kind, const void *buffer, size_t frames, float *out) {
+// Exact for every sample of up to 24 bits and for every float of 2^-8 and above; smaller ones lose what is below the
+// last of the 32 bits. A sample past full scale is cut to it, as Android's mixer does.
+int32_t to32Bit(float sample) {
+    if (sample >= 1.0f) return INT32_MAX;
+    if (sample <= -1.0f) return INT32_MIN;
+    return sample == sample ? static_cast<int32_t>(sample * 2147483648.0f) : 0;  // not a number: silence
+}
+int32_t to32Bit(int16_t sample) { return sample * 65536; }
+
+void convert(Kind kind, const void *buffer, size_t frames, void *converted) {
     const auto *in16 = static_cast<const int16_t *>(buffer);
     const auto *inFloat = static_cast<const float *>(buffer);
+    auto *out = static_cast<float *>(converted);
+    auto *out32 = static_cast<int32_t *>(converted);
     constexpr float kScale = 1.0f / 32768.0f;
     switch (kind) {
         case kStereo16:
@@ -826,6 +872,18 @@ void convert(Kind kind, const void *buffer, size_t frames, float *out) {
             for (size_t f = 0; f < frames; f++)  // 5.1: FL FR FC LFE BL BR
                 out[6 * f + 2] = kind == kMono16Center ? static_cast<float>(in16[f]) * kScale : inFloat[f];
             break;
+        case kStereo16Usb:
+            for (size_t i = 0; i < 2 * frames; i++) out32[i] = to32Bit(in16[i]);
+            break;
+        case kMono16Usb:
+            for (size_t f = 0; f < frames; f++) out32[2 * f] = out32[2 * f + 1] = to32Bit(in16[f]);
+            break;
+        case kMonoFloatUsb:
+            for (size_t f = 0; f < frames; f++) out32[2 * f] = out32[2 * f + 1] = to32Bit(inFloat[f]);
+            break;
+        case kStereoFloatUsb:
+            for (size_t i = 0; i < 2 * frames; i++) out32[i] = to32Bit(inFloat[i]);
+            break;
         default:
             break;
     }
@@ -837,7 +895,7 @@ ssize_t convertAndWrite(void *self, const void *buffer, size_t userSize, bool bl
     Kind kind = buffer == nullptr || static_cast<ssize_t>(userSize) <= 0 ? kNone : kindOf(self);
     if (kind == kNone) return origWrite(self, buffer, userSize, blocking);
     size_t inFrame = inFrameBytes(kind);
-    size_t outFrame = outChannels(kind) * sizeof(float);
+    size_t outFrame = outChannels(kind) * kOutSampleBytes;
     size_t frames = userSize / inFrame;
     if (frames == 0) return origWrite(self, buffer, 0, blocking);
     float *out = scratchFor((frames < kChunkFrames ? frames : kChunkFrames) * outChannels(kind));
@@ -881,7 +939,7 @@ Kind slesQualifies(int streamType, uint32_t sampleRate, uint32_t format, uint32_
     if (cbf == nullptr || (transferType != kTransferDefault && transferType != kTransferCallback)) return kNone;
     if ((flags & ~kPerformanceFlags) != 0) return kNone;
     if (attributes != nullptr ? !mediaAttributes(attributes) : streamType != kStreamMusic) return kNone;
-    // Never open a float track unless its callback will be converted.
+    // Never open a converted track unless its callback will be converted.
     if (origClientSet == nullptr) return kNone;
     Kind kind = formatKind(sampleRate, format, channelMask,
                            attributes != nullptr && attributes->content_type == kContentMovie);
@@ -894,7 +952,7 @@ Kind slesQualifies(int streamType, uint32_t sampleRate, uint32_t format, uint32_
     return kind;
 }
 
-// Fills a converted track's float buffer: libwilhelm's callback fills a buffer in the player's format, at most
+// Fills a converted track's buffer: libwilhelm's callback fills a buffer in the player's format, at most
 // kChunkFrames frames, which is converted into it. Other events pass straight through. A size past what was asked
 // stops the callbacks, as AudioTrack does for the app. A trailing part frame stays a part frame: AudioTrack releases
 // whole frames only, and reads a size of 0 as no data.
@@ -906,10 +964,10 @@ void convertingCallback(int event, void *user, void *info) {
         return;
     }
     auto *buffer = static_cast<TrackBuffer *>(info);
-    const size_t inFrame = inFrameBytes(kind), outFrame = outChannels(kind) * sizeof(float);
+    const size_t inFrame = inFrameBytes(kind), outFrame = outChannels(kind) * kOutSampleBytes;
     size_t frames = buffer->size / outFrame;
     if (frames > kChunkFrames) frames = kChunkFrames;
-    void *in = scratchFor(frames > 0 ? frames : 1);  // a frame in the player's format fits in one float
+    void *in = scratchFor((frames > 0 ? frames : 1) * (inFrame + 3) / 4);  // counted in samples of 4 bytes
     if (in == nullptr) {
         buffer->size = 0;  // nothing this time: AudioTrack asks again
         return;
@@ -921,7 +979,7 @@ void convertingCallback(int event, void *user, void *info) {
         return;
     }
     size_t done = app.size / inFrame;
-    convert(kind, in, done, static_cast<float *>(buffer->raw));
+    convert(kind, in, done, buffer->raw);
     buffer->size = done * outFrame + app.size % inFrame;
 }
 
@@ -932,6 +990,10 @@ CallbackFn callbackFor(Kind kind) {
         case kMonoFloatStereo: return convertingCallback<kMonoFloatStereo>;
         case kMono16Center: return convertingCallback<kMono16Center>;
         case kMonoFloatCenter: return convertingCallback<kMonoFloatCenter>;
+        case kStereo16Usb: return convertingCallback<kStereo16Usb>;
+        case kMono16Usb: return convertingCallback<kMono16Usb>;
+        case kMonoFloatUsb: return convertingCallback<kMonoFloatUsb>;
+        case kStereoFloatUsb: return convertingCallback<kStereoFloatUsb>;
         default: return nullptr;
     }
 }
@@ -950,7 +1012,7 @@ void *hookedConstruct(void *self, int streamType, uint32_t sampleRate, uint32_t 
     return track;
 }
 
-// set() as libaudioclient's constructors call it: opens the track libwilhelm's constructor call is making as float.
+// set() as libaudioclient's constructors call it: opens the track libwilhelm's constructor call is making converted.
 // Every other track opens as it was asked for.
 int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t format, uint32_t channelMask,
                     size_t frameCount, uint32_t flags, void *cbf, void *user, int32_t notificationFrames,
@@ -963,7 +1025,7 @@ int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t fo
     Kind kind = note != nullptr ? *note : kNone;
     uint32_t mask = kind == kNone ? channelMask : outChannels(kind) == 6 ? kChannelOut5Point1 : kChannelOutStereo;
     bool media = attributes != nullptr ? mediaAttributes(attributes) : streamType == kStreamMusic;
-    bool hiRes = hiResLayout(sampleRate, kind == kNone ? format : kFormatPcmFloat, mask) &&
+    bool hiRes = hiResLayout(sampleRate, kind == kNone ? format : outFormat(kind), mask) &&
                  (flags & ~kPerformanceFlags) == 0 && media && hiResEnabled();
     // Only libwilhelm's tracks: other libraries' start() calls aren't hooked, so theirs couldn't go back.
     bool canRebuild = note != nullptr && cbf != nullptr && !doNotReconnect;
@@ -973,7 +1035,7 @@ int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t fo
         // place of a negative count (sub-buffers per buffer, which set() takes only for a fast track). frameCount and
         // a positive notificationFrames count frames, which stay the same.
         int32_t notification = notificationFrames < 0 ? 0 : notificationFrames;
-        int status = origClientSet(self, streamType, sampleRate, kFormatPcmFloat, mask, frameCount, 0,
+        int status = origClientSet(self, streamType, sampleRate, outFormat(kind), mask, frameCount, 0,
                                    reinterpret_cast<void *>(callbackFor(kind)), user, notification, sharedBuffer,
                                    threadCanCallJava, sessionId, transferType, offloadInfo, uid, pid, attributes,
                                    doNotReconnect, maxRequiredSpeed, selectedDeviceId);
@@ -983,7 +1045,7 @@ int hookedClientSet(void *self, int streamType, uint32_t sampleRate, uint32_t fo
             if (hiRes && canRebuild) addHolder(self, sampleRate, mask);
             return status;
         }
-        LOGW("%s: opening an OpenSL ES %u Hz float track failed (%d), opening it as the app asked", processName,
+        LOGW("%s: opening an OpenSL ES %u Hz converted track failed (%d), opening it as the app asked", processName,
              sampleRate, status);
         hiRes = false;
     }
@@ -1059,6 +1121,7 @@ public:
         int moduleDir = api_->getModuleDir();
         bool active = moduleDir >= 0 && faccessat(moduleDir, "active", F_OK, 0) == 0;
         if (active) readConfig(moduleDir);
+        usbDirect = active && faccessat(moduleDir, "usb-direct", F_OK, 0) == 0;
         if (moduleDir >= 0) close(moduleDir);
         if (!active || nativeTrackField == nullptr) {
             skip_ = true;

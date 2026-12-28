@@ -17,5 +17,5 @@ fi
 [ "$(/data/adb/magisk/magisk --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null)" = value=1 ] ||
     ui_print "Zygisk is off. Magisk skips this module until you turn Zygisk on in its settings and reboot."
 grep -qx 'ENABLE_NATIVE_RATE_PCM=1' /data/adb/modules/firetv_passthrough/config.sh 2>/dev/null ||
-    ui_print "Turn on Native-rate PCM over HDMI in Fire TV AV too. This module does nothing without it."
+    ui_print "Turn on Native-rate PCM in Fire TV AV too. This module does nothing without it."
 ui_print "Reboot to apply."

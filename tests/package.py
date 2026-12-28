@@ -21,6 +21,8 @@ for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', 
 # Native-rate PCM is off by default and kept across updates.
 assert b'\nENABLE_NATIVE_RATE_PCM=0\n' in files['config.sh'] and b'ENABLE_NATIVE_RATE_PCM' in files['customize.sh']
 assert b'\nENABLE_VC1_DECODER=0\n' in files['config.sh'] and b'ENABLE_VC1_DECODER' in files['customize.sh']
+assert b'\nENABLE_USB_DIRECT=0\n' in files['config.sh'] and b'ENABLE_USB_DIRECT' in files['customize.sh']
+assert b'\nUSB_VOLUME_CONTROL=1\n' in files['config.sh'] and b'USB_VOLUME_CONTROL' in files['customize.sh']
 # No Zygisk library: Magisk skips a module with a zygisk folder while Zygisk is off. It is the companion's.
 assert b'zygisk' not in files['customize.sh']
 assert not any(name.startswith('zygisk/') or 'pcmfloat' in name or 'pcm-float' in name for name in files)
@@ -39,7 +41,7 @@ for name in ('service.sh', 'runtime.js', 'bin/frida-inject', 'verify-firmware.sh
              'src/karat-audio-profiles.sha256', 'src/karat-mode.js', 'src/karat-capabilities.js',
              'bin/libfiretvav_iecpos.so', 'src/iec-position/iecpos.c', 'src/iec-position/stream.c',
              'src/gazelle-iec-position.js', 'licenses/tesseract-iec-position-MIT.txt',
-             'scripts/native-rate-pcm.sh',
+             'scripts/native-rate-pcm.sh', 'scripts/usb-direct.sh', 'src/gazelle-usb-direct.js', 'src/usb-volume.c',
              'bin/gazelle-hdmi-profiles.dex', 'src/karat.js', 'src/gazelle-dsp.js', 'src/gazelle-truehd.js', 'src/gazelle-hires-ports.js', 'module.prop',
              'scripts/dolby-service.sh', 'scripts/dts-service.sh',
              'video/service.sh', 'video/fel-service.sh', 'video/build-inputs.json',
@@ -160,6 +162,10 @@ assert b"correctGazelleTruehd(hal, hooks" in files["runtime.js"]
 assert b"correctGazelleTruehd" not in files["runtime-karat.js"]
 assert b"guardGazelleHiresPorts(hal, hooks" in files["runtime.js"]
 assert b"guardGazelleHiresPorts" not in files["runtime-karat.js"]
+assert b"guardGazelleUsbDirect(hooks" in files["runtime.js"] and b"USB_VOLUME_SOURCE" in files["runtime.js"]
+assert b"guardGazelleUsbDirect" not in files["runtime-karat.js"]
+# Direct USB output: before anything that can end the early script.
+assert early.index(b'usb_direct_start') < early.index(b'sepolicy.rule" ] || exit 0')
 
 for line in files['src/karat-audio-profiles.sha256'].decode().splitlines():
     digest, name = line.split()
