@@ -16,6 +16,10 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
             sh "$MODDIR/scripts/chroma.sh" "$MODDIR" || touch "$MODDIR/video/chroma.failed"
         ) > "$MODDIR/video/chroma.log" 2>&1 &
     fi
+    rm -f "$MODDIR/video/hdr10.failed"
+    if [ "$ENABLE_FULL_HDR10_DEPTH" = 1 ]; then
+        sh "$MODDIR/scripts/hdr10.sh" "$MODDIR" > "$MODDIR/video/hdr10.log" 2>&1 || touch "$MODDIR/video/hdr10.failed"
+    fi
 )
 [ "$(pm path "$pkg")" = "package:/system/app/FireTVAV/FireTVAV.apk" ] || exit 1
 if grep -qx 'ENABLE_AUDIO_OVERLAY=1' "$MODDIR/config.sh"; then
