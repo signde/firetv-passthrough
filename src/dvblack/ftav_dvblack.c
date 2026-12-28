@@ -66,6 +66,9 @@ static bool wanted(const struct m_dovi_setting_s *s)
 
 	if (s->pri_input < 0 || s->pri_input >= NUM_IPCORE1)
 		return false;
+	/* With two videos the driver gives each its own curves. For one it uses core1[0], whichever input that is. */
+	if (s->input[0].valid && s->input[1].valid)
+		return false;
 	film = &s->input[s->pri_input];
 	return film->valid && film->src_format == FORMAT_DOVI && film->input_mode == IN_MODE_OTT &&
 	       s->dst_format == FORMAT_DOVI && !s->use_ll_flag && !s->dovi_ll_enable && s->set_priority == V_PRIORITY;

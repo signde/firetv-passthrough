@@ -9,7 +9,7 @@
  *   - the colour offsets of the last stage are moved (here only the first)
  *
  * The library leaves out what did not change since the last frame, so it has to find its own values again before it runs:
- * dv_black_restore() before, dv_black_apply() after.
+ * dv_black_restore() before, dv_black_apply() after. Nothing is kept from an earlier frame.
  */
 #ifndef DV_BLACK_H
 #define DV_BLACK_H
@@ -22,8 +22,7 @@ struct dv_black_rules {
 };
 
 struct dv_black_own {
-	int have;		/* video, set while the corrected values are in place */
-	int have2;		/* menu curve too */
+	int have;		/* set while the corrected values are in place */
 	u32 tm_s[DV_BLACK_LUT], sm_i[DV_BLACK_LUT], sm_s[DV_BLACK_LUT], tm_i[DV_BLACK_LUT], menu[DV_BLACK_LUT];
 	u32 off1, off2;
 };
@@ -58,15 +57,14 @@ static inline void dv_black_restore(struct dv_black_own *o, struct dm_lut_ipcore
 	memcpy(video->tm_lut_s, o->tm_s, sizeof(o->tm_s));
 	memcpy(video->sm_lut_i, o->sm_i, sizeof(o->sm_i));
 	memcpy(video->sm_lut_s, o->sm_s, sizeof(o->sm_s));
-	if (o->have2)
-		memcpy(menu->tm_lut_i, o->menu, sizeof(o->menu));
+	memcpy(menu->tm_lut_i, o->menu, sizeof(o->menu));
 	out->rgb2yuv_off1 = o->off1;
 	out->rgb2yuv_off2 = o->off2;
 	o->have = 0;
 }
 
 /* menu_valid: the library's menu curve can be used (it is not while it says the menu layer is constant; the driver then
- * takes the last one it used, which is the corrected one).
+ * puts the last one it used in its place, which is the corrected one). The library's own is kept in both cases.
  * Returns 0 and changes nothing if the colour offsets are not the ones the correction was measured from. */
 static inline int dv_black_apply(struct dv_black_own *o, struct dm_lut_ipcore *video, struct dm_lut_ipcore *menu,
 				  struct dm_reg_ipcore3 *out, int menu_valid, const struct dv_black_rules *r)
@@ -79,10 +77,7 @@ static inline int dv_black_apply(struct dv_black_own *o, struct dm_lut_ipcore *v
 	memcpy(o->tm_s, video->tm_lut_s, sizeof(o->tm_s));
 	memcpy(o->sm_i, video->sm_lut_i, sizeof(o->sm_i));
 	memcpy(o->sm_s, video->sm_lut_s, sizeof(o->sm_s));
-	if (menu_valid) {
-		memcpy(o->menu, menu->tm_lut_i, sizeof(o->menu));
-		o->have2 = 1;
-	}
+	memcpy(o->menu, menu->tm_lut_i, sizeof(o->menu));
 	o->off1 = out->rgb2yuv_off1;
 	o->off2 = out->rgb2yuv_off2;
 	o->have = 1;
