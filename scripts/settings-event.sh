@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/video/verify-device.sh"
@@ -35,6 +35,7 @@ if [ "$command" = status ] && [ -s "$MODDIR/updated-from-app" ]; then
     fi
 fi
 result=ok
+hdr10_live=/sys/module/ftav_hdr10/parameters/enabled
 case "$command" in
     dnr?) pq_change DISABLE_DEBLOCKING "${command#dnr}" || result=failed ;;
     nr?) pq_change ENABLE_TEMPORAL_NR "${command#nr}" || result=failed ;;
@@ -42,6 +43,20 @@ case "$command" in
     edge?) pq_change DISABLE_EDGE_SMOOTHING "${command#edge}" || result=failed ;;
     chroma?) sed -i "s/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=${command#chroma}/" "$MODDIR/config.sh" || result=failed ;;
     skipdi?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=${command#skipdi}/" "$MODDIR/config.sh" || result=failed ;;
+    hdrbits?)
+        # The helper starts and stops at once, without a reboot.
+        value=${command#hdrbits}
+        if ! sed -i "s/^ENABLE_FULL_HDR10_DEPTH=.*/ENABLE_FULL_HDR10_DEPTH=$value/" "$MODDIR/config.sh"; then
+            result=failed
+        elif [ -f "$hdr10_live" ]; then
+            echo "$value" > "$hdr10_live" || result=failed
+        elif [ "$value" = 1 ]; then
+            rm -f "$MODDIR/video/hdr10.failed"
+            if ! sh "$MODDIR/scripts/hdr10.sh" "$MODDIR" > "$MODDIR/video/hdr10.log" 2>&1; then
+                touch "$MODDIR/video/hdr10.failed"
+                result=failed
+            fi
+        fi ;;
     defaults)
         sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' "$MODDIR/config.sh" || result=failed
         for key in $pq_options; do
@@ -160,4 +175,14 @@ if [ "$pq_supported" = 1 ] && [ "$ENABLE_FEL" = 1 ] && [ -f "$MODDIR/video/chrom
     fi
 fi
 state="$state,$ENABLE_CHROMA_POSITION,$chroma,$ENABLE_PROGRESSIVE_BYPASS,$bypass"
+hdr10=unavailable
+if verify_video_device && [ -f "$MODDIR/video/hdr10/$FEL_PROFILE/ftav_hdr10.ko" ]; then
+    hdr10=0
+    if [ -f "$hdr10_live" ]; then
+        case "$(cat "$hdr10_live")" in Y|1) hdr10=1 ;; esac
+    elif [ -f "$MODDIR/video/hdr10.failed" ]; then
+        hdr10=failed
+    fi
+fi
+state="$state,${ENABLE_FULL_HDR10_DEPTH:-0},$hdr10"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null
