@@ -119,6 +119,26 @@ flock() { return 0; }
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(cfg.read_text(), expected)
 
+    def test_unfinished_unpacking_aborts(self):
+        # abort lets Magisk remove the copy. A shell that only stops leaves it for the next boot.
+        def check(name, damage):
+            path = self.module/name
+            content = path.read_bytes()
+            try:
+                damage(path, content)
+                result = self.install()
+            finally:
+                path.write_bytes(content)
+            self.assertEqual((result.returncode, result.stderr), (1, 'Module payload checksum mismatch.\n'))
+        for name in ('verify-firmware.sh', 'bin/frida-inject', 'scripts/legacy.sh', 'payload.sha256'):
+            with self.subTest(missing=name):
+                check(name, lambda path, content: path.unlink())
+        for name in ('verify-firmware.sh', 'bin/frida-inject', 'scripts/legacy.sh'):
+            with self.subTest(damaged=name):
+                check(name, lambda path, content: path.write_bytes(bytes([content[0] ^ 0x20]) + content[1:]))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_action_opens_app_only_on_cube(self):
         before = (self.module/'config.sh').read_bytes()
         command = 'am() { echo "am $*"; }; . "$MODPATH/action.sh"'
