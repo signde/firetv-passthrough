@@ -31,3 +31,6 @@ ENABLE_PROGRESSIVE_BYPASS=0
 # PS7718 only. 1: send HDR10 and HLG over HDMI as 4:2:2 with 12 bits. For a Dolby Vision display Fire OS
 # picks an 8-bit format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
 ENABLE_FULL_HDR10_DEPTH=0
+# PS7718 only. 1: correct display-led Dolby Vision, which leaves the Cube slightly too dark, mostly near
+# black. Change in Fire TV AV (Correct Dolby Vision brightness), or here and reboot.
+ENABLE_DV_BLACK_LEVEL=0
