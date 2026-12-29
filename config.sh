@@ -42,6 +42,7 @@ ENABLE_DV_FILM_LEVELS=0
 ENABLE_DV_LEVEL5=1
 # Set level 5 to 0 while a menu, or a subtitle, is on screen, so the display can show it in the black bars.
 # The player has to report them. While a player that doesn't is on screen, either one keeps level 5 at 0.
+# This includes the bars added around cropped video, below.
 ENABLE_DV_LEVEL5_MENU_ZERO=1
 ENABLE_DV_LEVEL5_SUBTITLE_ZERO=1
 # Add the bars around cropped video (such as 3840x1600) to level 5, so they stay dark. On its own: also with

@@ -78,7 +78,7 @@ static inline int dv_hide(int menu, int subtitle, int layer, int shown)
 /* What to do with the levels that are not simply copied. */
 struct dv_rules {
 	int level5;		/* 1 = the film's level 5 */
-	int hide;		/* with level5: zeros now, for a menu or subtitle */
+	int hide;		/* 1 = zeros now, for a menu or subtitle */
 	int cropped;		/* 1 = add the bars around cropped video */
 	int fits;		/* 0 = zoomed: zeros, the bars are elsewhere */
 	int level6;		/* 1 = send level 6 too */
@@ -219,7 +219,7 @@ static inline int dv_put_bars(unsigned char *to, const int *film, const struct d
 			      int tb, int lr, int replace)
 {
 	unsigned int i, v, from, out;
-	int hide = !r->fits || (r->level5 && r->hide);
+	int hide = !r->fits || r->hide;	/* the added bars too */
 
 	for (i = 0; i < 13; i++)
 		to[i] = i == 3 ? 8 : i == 4 ? 5 : 0;

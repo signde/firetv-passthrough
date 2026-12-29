@@ -94,6 +94,7 @@ static int after_library(struct kretprobe_instance *ri, struct pt_regs *r)
 	struct private_info_s *film;
 	unsigned long flags;
 	struct dv_rules rules = { 0 };
+	int tb, lr;
 
 	if ((int)r->regs[0] < 0 || !s || s->num_input < 1)
 		return 0;
@@ -128,7 +129,8 @@ static int after_library(struct kretprobe_instance *ri, struct pt_regs *r)
 			       (u8 *)film->in_md, film->in_md_size, &rules, &watch, tmp)) {
 	case DV_DONE:
 		done++;
-		bars_sent += rules.level5 && !rules.hide && rules.fits;
+		dv_added_bars(&rules, &tb, &lr);
+		bars_sent += (rules.level5 || tb || lr) && !rules.hide && rules.fits;
 		zoomed += !rules.fits;
 		added_alone = watch.replace;
 		break;
@@ -153,11 +155,12 @@ other:
 
 /* The driver asks this at every refresh of the screen, also while the film is paused.
  * "Changed" makes it send the metadata of the present picture again. p3i's driver has
- * its own question in the same place (is_l5_gate_changed). */
+ * its own question in the same place (is_l5_gate_changed). While switched off all
+ * reports and options look the same, so only the switch itself counts. */
 static int after_policy(struct kretprobe_instance *ri, struct pt_regs *r)
 {
 	static unsigned int last;
-	unsigned int now = READ_ONCE(enabled) | READ_ONCE(level5) << 1 | READ_ONCE(level5_osd) << 2 |
+	unsigned int now = !READ_ONCE(enabled) ? 0 : 1 | READ_ONCE(level5) << 1 | READ_ONCE(level5_osd) << 2 |
 		READ_ONCE(level5_subt) << 3 | READ_ONCE(level5_cropped) << 4 |
 		READ_ONCE(level6) << 5 | READ_ONCE(shown) << 6;
 

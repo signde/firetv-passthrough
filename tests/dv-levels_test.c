@@ -190,6 +190,13 @@ static void test_levels(void)
 	r.level5 = 0;
 	library(0);
 	check(send(&r) == DV_DONE && bars_are(0, 0, 280, 280), "also with level 5 off");
+	r.hide = 1;
+	library(0);
+	check(send(&r) == DV_DONE && bars_are(0, 0, 0, 0), "a menu or subtitle clears the added bars, also with level 5 off");
+	r.level5 = 1;
+	library(0);
+	check(send(&r) == DV_DONE && bars_are(0, 0, 0, 0), "and with level 5 on");
+	r.hide = r.level5 = 0;
 	r.cropped = 0;
 	library(0);
 	check(send(&r) == DV_DONE && bars_are(0, 0, 0, 0), "cropped video, option off");

@@ -96,7 +96,7 @@ static void check(int ok, const char *what)
 /* A film with level 1 and level 5 (276 lines above and below), as the library passes it on without level 5. */
 static struct m_dovi_setting_s dv;
 static u8 film[DV_MAX];
-static int paused_policy;
+static int paused_policy, height = 2160;
 static void library(int in_mode)
 {
 	struct kretprobe_instance ri;
@@ -119,7 +119,7 @@ static void library(int in_mode)
 	dv.set_graphic_max_lum = 300;	/* the app's window is there all the time */
 	dv.vout_width = 3840;
 	dv.vout_height = 2160;
-	dv.input[0] = (struct private_info_s){ .valid = 1, .input_mode = in_mode, .video_width = 3840, .video_height = 2160,
+	dv.input[0] = (struct private_info_s){ .valid = 1, .input_mode = in_mode, .video_width = 3840, .video_height = height,
 					       .in_md_size = DV_BASE + 1 + 24, .in_md = (char *)film };
 	ri.data = &arg;
 	r.regs[0] = (unsigned long)&dv;
@@ -128,7 +128,7 @@ static void library(int in_mode)
 	after_library(&ri, &r);
 }
 
-/* 1 = level 5 goes out with its bars, 0 = zeros, -1 = no level 5 */
+/* 1 = level 5 goes out with the film's bars, 2 = with those added around 3840x1600 alone, 0 = zeros, -1 = no level 5 */
 static int bars(void)
 {
 	u8 b[DV_MAX];
@@ -138,7 +138,7 @@ static int bars(void)
 		b[i] = dv.md_reg3.raw_metadata[1 + (i - 1) / 4] >> (i - 1) % 4 * 8;
 	for (i = DV_BASE + 1; i + 5 <= n; i += 5 + b[i + 3])
 		if (b[i + 4] == 5)
-			return !memcmp(b + i + 5, "\0\0\0\0\1\24\1\24", 8) ? 1 : !memcmp(b + i + 5, "\0\0\0\0\0\0\0\0", 8) ? 0 : -2;
+			return !memcmp(b + i + 5, "\0\0\0\0\1\24\1\24", 8) ? 1 : !memcmp(b + i + 5, "\0\0\0\0\1\30\1\30", 8) ? 2 : !memcmp(b + i + 5, "\0\0\0\0\0\0\0\0", 8) ? 0 : -2;
 	return -1;
 }
 
@@ -171,6 +171,7 @@ static int say(struct file *f, int what)
 int main(void)
 {
 	struct file player, other;
+	unsigned long before;
 	int i;
 
 	for (i = 1; i <= 4; i++) {
@@ -214,6 +215,40 @@ int main(void)
 	check(say(&player, 0) && refresh() && bars() == 0, "level 5 off");
 	level5 = true;
 	check(refresh() && bars() == 1, "level 5 on");
+
+	/* switched off, reports and options are not worth sending anything again */
+	enabled = false;
+	check(refresh() && !refresh(), "main switch off: sent again once");
+	before = rebuilt;
+	for (i = 0; i < 100; i++) {
+		say(&player, i & 1 ? 0 : 2);
+		check(!refresh(), "a report while switched off");
+	}
+	level5_subt = false;
+	check(!refresh(), "an option changed while switched off");
+	level5_subt = true;
+	check(rebuilt == before, "nothing sent again while switched off");
+	check(say(&player, 2) && !refresh(), "a subtitle while switched off");
+	enabled = true;
+	check(refresh() && bars() == 0 && !refresh(), "on again: once, with the subtitle seen meanwhile");
+	check(say(&player, 0) && refresh() && bars() == 1, "and reports count again");
+
+	/* cropped video with level 5 off: menus and subtitles clear the added bars too */
+	level5 = false;
+	height = 1600;
+	before = bars_sent;
+	check(refresh() && bars() == 2 && bars_sent == before + 1, "cropped video: the added bars alone");
+	check(say(&player, 2) && refresh() && bars() == 0, "a subtitle on cropped video");
+	check(say(&player, 1) && refresh() && bars() == 0, "controls on cropped video");
+	check(bars_sent == before + 1, "zeros are not counted as bars");
+	level5_osd = false;
+	check(refresh() && bars() == 2, "controls, but their option is off");
+	level5_osd = true;
+	level5_cropped = false;
+	check(say(&player, 0) && refresh() && bars() == 0 && bars_sent == before + 2, "both sources of level 5 off");
+	level5 = level5_cropped = true;
+	height = 2160;
+	check(refresh() && bars() == 1, "back to the film's own");
 
 	/* wrong requests change nothing */
 	for (i = 0; i < 65536; i++) {

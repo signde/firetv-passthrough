@@ -214,7 +214,8 @@ These options show under it while it is on:
 - **Clear level 5 for menus** and **Clear level 5 for subtitles**, on: send zeros
   while one is on screen, so the display can show it in the black bars. The player
   [reports them](docs/DV-LEVELS-INTERFACE.md). While an app that doesn't is on screen,
-  either option keeps level 5 at zero.
+  either option keeps level 5 at zero. Both also clear the bars added for cropped
+  video, so these two options show while either kind of level 5 is on.
 - **Auto level 5 for cropped video**, on: adds the black bars around cropped video,
   such as 3840x1600, so they stay dark. Turn it off if your display crops or shifts
   the picture.

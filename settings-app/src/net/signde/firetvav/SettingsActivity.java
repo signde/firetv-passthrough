@@ -50,7 +50,7 @@ public final class SettingsActivity extends Activity {
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
     // Rows on the Picture filters page: filters, player options and reset.
     private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == BYPASS || i == RESET; }
-    // The setting an option belongs to, or -1. It is drawn under that and shown only while that is on.
+    // The setting an option belongs to, or -1. It is drawn under that and shown only while that has a use for it.
     private static int parent(int i) {
         return i == MONO || i == HANDOFF ? PCM : i == LEVEL5_MENU || i == LEVEL5_SUBTITLE ? LEVEL5 :
             i == LEVEL5 || i == LEVEL5_CROPPED || i == LEVEL6 ? LEVELS : -1;
@@ -142,9 +142,13 @@ public final class SettingsActivity extends Activity {
         showRows();
         rows[focus].requestFocus();
     }
+    // Menus and subtitles clear both kinds of level 5: the film’s and the one for cropped video.
+    private boolean usesOptions(int i) {
+        return available[i] && (selected[i] || i == LEVEL5 && selected[LEVEL5_CROPPED]);
+    }
     private boolean shown(int i) {
         int p = parent(i);
-        return filterRow(i) == picture && (p < 0 || available[p] && selected[p] && shown(p));
+        return filterRow(i) == picture && (p < 0 || usesOptions(p) && shown(p));
     }
     private void showRows() {
         for (int i = 0; i < rows.length; i++) {
