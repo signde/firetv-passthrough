@@ -35,6 +35,7 @@ POLICY = '''<?xml version="1.0" encoding="UTF-8"?>
 STUBS = {
     'getprop': '''case "$1" in
     ro.product.device) echo "${TEST_PRODUCT:-gazelle}" ;;
+    ro.build.display.id) echo "${TEST_BUILD-PS7718.5826N}" ;;
     sys.boot_completed) [ ! -e "$TEST/booting" ] && echo 1 ;;
     highresaudio.enable) cat "$TEST/hires" 2>/dev/null ;;
 esac''',
@@ -218,6 +219,15 @@ class UsbDirect(unittest.TestCase):
         self.policy.write_text(POLICY + '\n')
         self.shell('usb_direct_start "$1"', code=1)
         self.assertEqual((self.read('mounts'), self.read('resetprop')), ([], []))
+
+    def test_untested_build_changes_nothing(self):
+        # Also one that has the same files, and names which only contain the tested one.
+        for build in ('PS7717.5741', 'PS7719.1', '', 'PS7718.5826', 'PS7718.5826N2', 'PS7718.5826N PS7719.1'):
+            self.shell('usb_direct_start "$1"', code=1, TEST_BUILD=build)
+            self.unchanged()
+            self.assertEqual(self.shell('usb_direct_status "$1" "$2"', TEST_BUILD=build), 'unavailable,unavailable')
+        self.shell('usb_direct_start "$1"')
+        self.shell('usb_direct_active')
 
     def test_a_failure_leaves_the_volume_limit(self):
         self.state(fails=1)

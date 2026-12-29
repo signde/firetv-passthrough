@@ -485,7 +485,7 @@ Good to know:
   samples fit, with dither where bits are lost.
 - The driver has no volume for a direct track. The runtime applies Android's, with
   dither for 16- and 24-bit audio and 20 ms fades.
-- All of this checks the exact files of the build first, and stays off if they differ.
+- All of this checks the build and its exact files first, and stays off if they differ.
 
 #### USB playback tests
 

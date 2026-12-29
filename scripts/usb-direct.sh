@@ -19,6 +19,8 @@
 # changed setting takes effect as a whole, at the next boot.
 USB_POLICY=/vendor/etc/usb_audio_policy_configuration.xml
 USB_VOLUME_START=4
+# The Fire OS builds this was tested on (ro.build.display.id). Add one only after testing it there.
+USB_BUILDS='PS7718.5826N'
 # Android's saved volumes for a USB DAC. The file usb-volume-before in the module folder has what they were before the
 # first change here, as name=value, with null for none. They are put back when direct USB output is switched off, and
 # when the module is disabled or removed in Magisk: else a line output would leave them at the top.
@@ -27,8 +29,10 @@ USB_VOLUMES='volume_music_usb_headset volume_music_usb_device'
 # Fire OS's list with the direct output, and none but that of the drivers checked for it.
 usb_direct_active() { grep -q 'name="usb_device direct"' "$USB_POLICY" 2>/dev/null; }
 usb_line_output() { grep -q '<!-- line output -->' "$USB_POLICY" 2>/dev/null; }
-# The list and the drivers of PS7718.5826N, whose code src/gazelle-usb-direct.js knows. $1: the file to check as the list.
+# A tested build, with the list and the drivers whose code src/gazelle-usb-direct.js knows. $1: the file to check as the
+# list.
 usb_direct_known() {
+    case " $USB_BUILDS " in *" $(getprop ro.build.display.id) "*) ;; *) return 1 ;; esac
     [ "$(getprop ro.product.device)" = gazelle ] && sha256sum -c - >/dev/null 2>&1 <<EOF
 13f6bfaa10b9e77974b0e250fb59e4f583ce0a623766c8cfce1451c96f37afde  $1
 f1820f9ec43b21bff1cdae339495561f9929fa8941df7b003010303c18bfcefe  /vendor/lib/hw/audio.usb.default.so
