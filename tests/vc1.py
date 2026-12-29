@@ -75,15 +75,18 @@ class Vc1(unittest.TestCase):
             if line.startswith('file '):
                 _, file, _, changed = line.split()
                 self.expected[file[1:]] = changed
+        script = (ROOT/'scripts/vc1.sh').read_text()
+        self.assertEqual(script.count('=/vendor/etc/'), 2)
+        script = script.replace('=/vendor/etc/', f'={self.root}/vendor/etc/')
         for place in ('/system/lib/', '/vendor/lib/'):
             text = text.replace(place, f'{self.root}{place}')
+            self.assertEqual(script.count(place), script.count(f':{place}'))
+            script = script.replace(place, f'{self.root}{place}')
+        (self.module/'scripts/vc1.sh').write_text(script)
         self.patch = self.module/'src/vc1/test.patch'
         self.patch.write_text(text)
         # A list for another firmware comes first, and must not be used.
         (self.module/'src/vc1/another.patch').write_text(f'need {self.root}/vendor/lib/libOmxVideo.so {"0"*64}\n')
-        script = (ROOT/'scripts/vc1.sh').read_text()
-        self.assertEqual(script.count('=/vendor/etc/'), 2)
-        (self.module/'scripts/vc1.sh').write_text(script.replace('=/vendor/etc/', f'={self.root}/vendor/etc/'))
         # A bind mount is a copy here. What was there is kept, and comes back with umount. As in the kernel, nothing can
         # be mounted over a file that is itself a mount of a deleted one.
         name = '''name() { n=${1#"$ROOT"/}; echo "${n#system/lib/}"; }
@@ -103,13 +106,19 @@ cat "$ROOT/mounts/$file.$i" > "$1"; rm "$ROOT/mounts/$file.$i"; echo "umount $(n
         self.program('log', 'echo "$*" >> "$ROOT/messages"')
         self.program('ls', '''[ "$1" = -Zd ] || exec /bin/ls "$@"
 case "$2" in */lib/*) echo "u:object_r:system_file:s0 $2" ;; *) echo "u:object_r:vendor_configs_file:s0  $2" ;; esac''')
-        self.program('getprop', '[ "$1" = vendor.media.omx.display_mode.debug ] && cat "$ROOT/property" 2>/dev/null')
-        self.program('resetprop', '''[ ! -e "$ROOT/no-property" ] || exit 1
-case "$*" in
-    "-n vendor.media.omx.display_mode.debug 1") echo 1 > "$ROOT/property" ;;
-    "-n --delete vendor.media.omx.display_mode.debug") rm "$ROOT/property" ;;
+        (self.root/'build').write_text('PS7718.5826N\n')
+        self.program('getprop', '''case "$1" in
+    vendor.media.omx.display_mode.debug) cat "$ROOT/property" 2>/dev/null ;;
+    ro.build.display.id) cat "$ROOT/build" ;;
     *) exit 9 ;;
 esac''')
+        self.program('resetprop', '''[ ! -e "$ROOT/no-property" ] || exit 1
+case "$*" in
+    "-n --delete vendor.media.omx.display_mode.debug") rm "$ROOT/property" ;;
+    "-n vendor.media.omx.display_mode.debug "[012]) echo "$3" > "$ROOT/property" ;;
+    *) exit 9 ;;
+esac
+echo "$*" >> "$ROOT/property-log"''')
         self.originals = self.contents()
 
     def tearDown(self):
@@ -132,13 +141,22 @@ esac''')
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         return result.stdout.strip()
 
-    def refused(self, message):
-        self.assertNotEqual(self.run_script('start').returncode, 0)
+    def refused(self, message, before=None):
+        # before: the property's value ahead of the start, which has to be there again.
+        if before is not None:
+            (self.root/'property').write_text(before + '\n')
+        result = self.run_script('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, '')
         self.assertEqual(self.contents(), self.originals)
         self.assertIn(message, (self.root/'messages').read_text())
         self.assertIn(message, (self.module/'vc1/failed').read_text())
         self.assertFalse((self.module/'vc1/files').exists())
-        self.assertFalse((self.root/'property').exists())
+        if before is None:
+            self.assertFalse((self.root/'property').exists())
+        else:
+            self.assertEqual((self.root/'property').read_text(), before + '\n')
+            (self.root/'property').unlink()
 
     def test_start(self):
         self.assertEqual(self.status(), '0')
@@ -223,6 +241,79 @@ esac''')
         (self.root/'vendor/etc/media_codecs_ext.xml').write_text('<Included/>\n')
         self.assertEqual(self.status(), 'unavailable')
         self.refused('no VC-1 decoder')
+
+    def test_other_builds(self):
+        # PS7717.5741 has the same eight libraries. Only builds this was tested on count.
+        for build in ('PS7717.5741N', 'PS7719.5896N', 'PS7718.5826', 'PS7718.5826NN', 'PS7718', ''):
+            with self.subTest(build):
+                (self.root/'build').write_text(build + '\n')
+                self.assertEqual(self.status(), 'unavailable')
+                self.refused('not tested on this Fire OS build')
+                self.assertEqual(self.status(), 'unavailable')
+                self.assertFalse((self.root/'log').exists())
+                (self.module/'vc1/failed').unlink()
+
+    def test_incomplete_list(self):
+        whole = self.patch.read_text().splitlines()
+        named = [i for i, line in enumerate(whole) if line.startswith(('need ', 'file '))]
+        self.assertEqual(len(named), len(NEEDED) + len(LIBRARIES))
+        third = named[len(NEEDED) + 2]
+        lists = {'empty': [], 'comments only': whole[:1], 'first two libraries': whole[:third],
+                 'one library twice': whole[:third] + whole[named[len(NEEDED) + 1]:third] + whole[named[-1]:],
+                 'all twice': whole + whole, 'another library too': whole + [f'need {self.codecs} {sha(CODECS.encode())}']}
+        for i in named:
+            end = next((n for n in named if n > i), len(whole))
+            lists[f'without {whole[i].split()[1]}'] = whole[:i] + whole[end:]
+        for name, lines in lists.items():
+            with self.subTest(name):
+                self.patch.write_text(''.join(line + '\n' for line in lines))
+                self.assertEqual(self.status(), 'unavailable')
+                self.refused('no changes for this Fire OS version', before='0')
+                self.assertFalse((self.root/'log').exists())
+                (self.module/'vc1/failed').unlink()
+        # Cut off anywhere in the text, the list never leads to a start with some of the changes.
+        text = '\n'.join(whole) + '\n'
+        for size in range(0, len(text) - 1, max(1, len(text)//60)):
+            with self.subTest(size=size):
+                self.patch.write_text(text[:size])
+                self.assertNotEqual(self.run_script('start').returncode, 0)
+                self.assertEqual(self.contents(), self.originals)
+                self.assertFalse((self.root/'log').exists() or (self.root/'property').exists())
+                (self.module/'vc1/failed').unlink()
+
+    def test_property_is_put_back(self):
+        # Refused before the property is changed: it is not touched at all.
+        library = self.root/LIBRARIES[0]
+        data = library.read_bytes()
+        library.write_bytes(data + b'x')
+        self.originals = self.contents()
+        self.refused('no changes for this Fire OS version', before='0')
+        library.write_bytes(data)
+        self.originals = self.contents()
+        (self.module/'vc1/failed').unlink()
+        (self.module/'vc1/starting').touch()
+        self.refused('did not finish', before='1')
+        (self.module/'vc1/failed').unlink()
+        self.assertFalse((self.root/'property-log').exists())
+        # Refused after that: its value comes back, or it is removed if it had none.
+        (self.root/'no-mount').write_text('vendor/etc/media_codecs.xml')
+        for before in ('0', '1', '2', None):
+            with self.subTest(before):
+                self.refused('replacing the codec list', before)
+                (self.module/'vc1/failed').unlink()
+        self.assertEqual((self.root/'property-log').read_text().splitlines(), [
+            f'-n {change}' for before in ('0', '1', '2') for change in
+            ('vendor.media.omx.display_mode.debug 1', f'vendor.media.omx.display_mode.debug {before}')] + [
+            '-n vendor.media.omx.display_mode.debug 1', '-n --delete vendor.media.omx.display_mode.debug'])
+        (self.root/'no-mount').unlink()
+        (self.root/'no-property').touch()
+        self.refused('choosing the picture path', before='0')
+        (self.root/'no-property').unlink()
+        (self.module/'vc1/failed').unlink()
+        (self.root/'property').write_text('0\n')
+        self.assertEqual(self.run_script('start').returncode, 0)
+        self.assertEqual((self.root/'property').read_text(), '1\n')
+        self.assertEqual(self.status(), '1')
 
     def test_failures_leave_nothing_behind(self):
         for name in [file.replace('system/lib/', '') for file in LIBRARIES] + ['vendor/etc/media_codecs.xml']:

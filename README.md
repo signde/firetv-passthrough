@@ -262,8 +262,9 @@ Fire OS’s media libraries do not know the format, so listing the decoder is
 not enough. At startup, the module makes copies of four libraries, changes a few
 bytes in the entry for a still image format that no Cube decoder uses, and puts
 the copies over the originals until the next reboot. Nothing on the system
-partition changes. The module checks every library first. The app shows
-**Unavailable on this Fire OS build** when it has no changes for that version.
+partition changes. This works on PS7718.5826N, the build it was tested on. The
+module checks the build and every library first. On any other build it changes
+nothing, and the app shows **Unavailable on this Fire OS build**.
 
 If Fire OS does not finish starting with the option on, unplug the Cube and plug
 it in again. The module then leaves the decoder hidden, and the app shows
