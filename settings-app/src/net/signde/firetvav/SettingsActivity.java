@@ -18,9 +18,9 @@ public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
         HDR10 = 13, DVBLACK = 14, LEVELS = 15, LEVEL5 = 16, LEVEL5_MENU = 17, LEVEL5_SUBTITLE = 18, LEVEL5_CROPPED = 19,
-        LEVEL6 = 20, FILTERS = 21, RESET = 22, UPDATES = 23;
+        LEVEL6 = 20, VC1 = 21, FILTERS = 22, RESET = 23, UPDATES = 24;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
-        "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix"};
+        "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc"};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM over HDMI", "Mono movie tracks", "Release when needed",
@@ -28,7 +28,7 @@ public final class SettingsActivity extends Activity {
         "Full HDR10 bit depth", "Correct Dolby Vision brightness",
         "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus",
         "Clear level 5 for subtitles", "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
-        "Picture filters", "Restore picture defaults", "Updates"};
+        "Enable VC-1 decoder", "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
         "Boosts fine edges when the Cube upscales video.",
@@ -267,6 +267,12 @@ public final class SettingsActivity extends Activity {
             "Leaves out the black bars added around cropped video");
         details[LEVEL6].setText(selected[LEVEL6] ? "Sends the film’s HDR10 brightness values too" :
             "Leaves out the film’s HDR10 brightness values");
+        String vc1 = s[2+VC1*2];
+        details[VC1].setText(!available[VC1] ? "Unavailable on this Fire OS build" :
+            vc1.equals("failed") && selected[VC1] ? "Could not start. Turn it off and on, then reboot, to try again." :
+            !vc1.equals(s[1+VC1*2]) && !vc1.equals("failed") ? "Reboot to apply" :
+            selected[VC1] ? "Players can use the Cube’s own decoder for VC-1 Blu-ray video" :
+            "Fire OS hides the Cube’s decoder for VC-1 Blu-ray video from apps");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;

@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,7 +85,7 @@ done
 
     def run_shell(self, command, **env):
         bootstrap = '''
-getprop() { case "$1" in ro.product.device) echo "$TEST_DEVICE";; esac; }
+getprop() { case "$1" in ro.product.device) echo "$TEST_DEVICE";; sys.boot_completed) echo 1;; esac; }
 abort() { echo "$*" >&2; exit 1; }
 ui_print() { echo "$*"; }
 set_perm_recursive() { [ "${TEST_PERMISSIONS:-yes}" = yes ]; }
@@ -291,13 +292,13 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
-               helper=None, saved=0, which='hdr10', levels=None, lines=()):
+               helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable'):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
         helper named by which (hdr10 or dvblack), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair. levels: the Dolby Vision levels helper, the same way; self.levels has its
-        pairs. lines: lines of config.sh."""
+        pairs. lines: lines of config.sh. vc1: what scripts/vc1.sh reports; self.vc1 has its pair."""
         setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
@@ -354,6 +355,9 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 for name in ('enabled', 'level5', 'level5_osd', 'level5_subt', 'level5_cropped', 'level6'):
                     (self.parameters/name).write_text('Y\n')
         shutil.copyfile(ROOT/'scripts/picture.sh', ftav/'scripts/picture.sh')
+        (ftav/'scripts/vc1.sh').write_text(f'[ "$2" = status ] && echo {vc1}\n')
+        (ftav/'vc1').mkdir()
+        (ftav/'vc1/failed').touch()
         for name in runtime:
             (state/name).touch()
         if companion:
@@ -387,16 +391,18 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   'COMMAND': command}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads 21 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 22 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
-        # its menu and subtitle options, cropped video, level 6.
-        self.assertEqual(len(fields), 43)
+        # its menu and subtitle options, cropped video, level 6, VC-1.
+        self.assertEqual(len(fields), 45)
         self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
         if which == 'dvblack':
             self.helper, other = other, self.helper
         self.assertEqual(other, ('0', 'unavailable'))
         self.levels = tuple(zip(fields[31:43:2], fields[32:43:2]))
         self.state = ','.join(fields)
+        self.vc1 = tuple(fields[43:45])
+        self.vc1_failed = (ftav/'vc1/failed').exists()
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
         self.handoff = tuple(fields[19:21])
         self.assertEqual(fields[21:23], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
@@ -672,6 +678,34 @@ disable_legacy_modules "$ADB_ROOT"
         self.assertEqual(self.install(TEST_DEVICE='karat').returncode, 0)
         shutil.copyfile(self.module/'system/bin/aparam', self.utility)
         self.assertEqual(self.service(TEST_DEVICE='karat').returncode, 0)
+
+    def test_vc1_setting(self):
+        # Off and hidden, on, and off again. Only a new choice clears an earlier failure.
+        for command, vc1, setting, failed in (('status', '0', '0', True), ('wvc1', '0', '1', False),
+                                              ('wvc0', '1', '0', False), ('ac40', '0', '0', True)):
+            result, _, config, _ = self.bridge(command, vc1=vc1)
+            self.assertEqual((result, self.vc1, self.vc1_failed), ('ok', (setting, vc1), failed), command)
+            self.assertIn(f'\nENABLE_VC1_DECODER={setting}\n', config)
+        self.bridge('status', vc1='failed', lines=['ENABLE_VC1_DECODER=1'])
+        self.assertEqual((self.vc1, self.vc1_failed), (('1', 'failed'), True))
+        self.bridge('status', device='karat', vc1='1')
+        self.assertEqual(self.vc1, ('0', 'unavailable'))
+
+    def test_vc1_start_mark(self):
+        # The mark goes once Android is up, and stays when the module is off.
+        (self.module/'vc1').mkdir()
+        mark = self.module/'vc1/starting'
+        mark.touch()
+        (self.module/'disable').touch()
+        self.assertEqual(self.service().returncode, 0)
+        self.assertTrue(mark.exists())
+        (self.module/'disable').unlink()
+        self.service()
+        for _ in range(100):
+            if not mark.exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(mark.exists())
 
     def test_supervisor_disabled_or_corrupt(self):
         (self.module/'disable').touch()
