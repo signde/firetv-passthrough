@@ -1,9 +1,11 @@
 #!/system/bin/sh
 # Karat requires the generated /system/bin/aparam Magisk overlay.
 [ "$BOOTMODE" = true ] || abort "Install from Magisk in Fire OS."
+# Before loading any module file: if unpacking stopped early, a missing file would end this script without
+# abort, and Magisk would use the unfinished copy after the next reboot.
+(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
 . "$MODPATH/verify-firmware.sh"
 verify_firmware "$MODPATH" || abort "Unsupported audio libraries."
-(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
 [ -x /system/bin/aparam ] || abort "Required audio parameter utility is missing."
 case "$(getprop ro.product.device)" in
     gazelle)
