@@ -1,9 +1,11 @@
 #!/system/bin/sh
 # Karat requires the generated /system/bin/aparam Magisk overlay.
 [ "$BOOTMODE" = true ] || abort "Install from Magisk in Fire OS."
+# Before loading any module file: if unpacking stopped early, a missing file would end this script without
+# abort, and Magisk would use the unfinished copy after the next reboot.
+(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
 . "$MODPATH/verify-firmware.sh"
 verify_firmware "$MODPATH" || abort "Unsupported audio libraries."
-(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
 [ -x /system/bin/aparam ] || abort "Required audio parameter utility is missing."
 case "$(getprop ro.product.device)" in
     gazelle)
@@ -35,7 +37,7 @@ fi
 # An update keeps the user's switches (the Action button's MVC 3D one included) from the installed module.
 old=/data/adb/modules/$(sed -n 's/^id=//p' "$MODPATH/module.prop")/config.sh
 if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
-    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER HIDE_REMOTE_PROMPT \
+    for k in ENABLE_FEL ENABLE_MVC3D ENABLE_MVC3D_APP_DECODER HIDE_AC4_DECODER ENABLE_VC1_DECODER HIDE_REMOTE_PROMPT \
              ENABLE_NATIVE_RATE_PCM ENABLE_AUDIO_OVERLAY DISABLE_DEBLOCKING ENABLE_TEMPORAL_NR ENABLE_SHARPENING DISABLE_EDGE_SMOOTHING ENABLE_CHROMA_POSITION ENABLE_PROGRESSIVE_BYPASS \
              ENABLE_FULL_HDR10_DEPTH ENABLE_DV_BLACK_LEVEL \
              ENABLE_DV_FILM_LEVELS ENABLE_DV_LEVEL5 ENABLE_DV_LEVEL5_MENU_ZERO ENABLE_DV_LEVEL5_SUBTITLE_ZERO \
