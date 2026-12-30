@@ -63,7 +63,12 @@ if [ "$8" = 2 ] || [ -e "$TEST/real" ]; then echo 1; else echo 0; fi > "$TEST/to
     'chcon': '[ ! -e "$TEST/fails" ] && echo "$1" >> "$TEST/chcon"',
     'mount': '[ "$1 $2" = "-o bind" ] && cp "$4" "$TEST/under" && cp "$3" "$4" && echo "$4" >> "$TEST/mounts"',
     'umount': 'cp "$TEST/under" "$1" && echo "-$1" >> "$TEST/mounts"',
+    # silent: no answer at all. misses: that many times the levels of USB DACs are missing.
     'dumpsys': '''echo x >> "$TEST/reads"
+[ ! -e "$TEST/silent" ] || exit 1
+misses=$(cat "$TEST/misses" 2>/dev/null)
+[ "${misses:-0}" = 0 ] || echo "$((misses - 1))" > "$TEST/misses"
+level() { [ "${misses:-0}" != 0 ] || cat "$TEST/$1"; }
 cat <<EOF
 Stream volumes (device: index)
 - STREAM_RING:
@@ -75,7 +80,7 @@ Stream volumes (device: index)
    Muted: $(cat "$TEST/muted")
    Min: 0
    Max: 30
-   Current: 400 (hdmi): 30, 4000 (usb_device): $(cat "$TEST/usb_device"), 4000000 (usb_headset): $(cat "$TEST/usb_headset"), 40000000 (default): 15
+   Current: 400 (hdmi): 30, 4000 (usb_device): $(level usb_device), 4000000 (usb_headset): $(level usb_headset), 40000000 (default): 15
    Devices: $(cat "$TEST/device")
 - STREAM_ALARM:
    Muted: false
@@ -429,6 +434,41 @@ class UsbDirect(unittest.TestCase):
             self.assertEqual(self.record(), self.BEFORE)
             (self.base/way).unlink()
 
+    def test_switching_off_leaves_a_level_alone_that_cannot_be_read(self):
+        before = ['volume_music_usb_headset=30', 'volume_music_usb_device=null']
+
+        def off(code, **state):
+            """In use at that level, 30 before: what is left of it, and of the record."""
+            self.config()
+            (self.module/'usb-volume-before').write_text('\n'.join(before) + '\n')
+            (self.base/'sets').unlink(missing_ok=True)
+            self.state(**{'device': 'usb_headset', 'volume_music_usb_headset': 4, **state})
+            self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0', code=code)
+            self.assertEqual((self.shell('usb_setting "$1" ENABLE_USB_DIRECT'), self.saved()), ('0', ['30', 'null']))
+            return self.read('usb_headset'), self.read('sets'), self.record()
+        # Missing once: the next answer counts.
+        self.assertEqual(off(0, usb_headset=3, misses=1), (['3'], [], None))
+        # Missing for good, or no answer: not touched, reported, and the record is there to try again.
+        self.assertEqual(off(1, usb_headset=3, misses=99), (['3'], [], before))
+        self.state(misses=0)
+        self.assertEqual(off(1, usb_headset=3, silent=1), (['3'], [], before))
+        (self.base/'silent').unlink()
+        # Android names no output while the Cube sleeps: then no DAC is in use.
+        self.assertEqual(off(0, usb_headset=3, device=''), (['3'], [], None))
+
+    def test_switching_off_turns_a_line_output_down_after_a_missing_level(self):
+        for misses in (0, 1):
+            self.active(line=True)
+            (self.module/'usb-volume-before').write_text(''.join(line + '\n' for line in self.BEFORE))
+            (self.base/'sets').unlink(missing_ok=True)
+            self.state(usb_headset=30, volume_music_usb_headset=30, misses=misses)
+            self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0')
+            self.assertEqual((self.read('usb_headset'), self.read('sets'), self.saved(), self.record()),
+                             (['15'], ['15'], ['15', 'null'], None))
+            # Android saves the volume in use a moment after it is set: only then the saved ones are written.
+            self.assertEqual(self.read('sleeps'), ['1'] * (misses + 1))
+            (self.base/'sleeps').unlink()
+
     def rebooted(self):
         """The next boot, with direct USB output off. $TEST/sets: only from then on."""
         self.policy.write_text(POLICY)
@@ -481,7 +521,7 @@ class UsbDirect(unittest.TestCase):
                 self.assertEqual((self.saved(), self.read('usb_headset'), self.read('sets')), (['3', '6'], ['3'], []))
 
     def test_switching_off_only_turns_a_dac_in_use_down(self):
-        for now, level, sets in ((30, '15', ['15']), (4, '4', []), (15, '15', []), ('', '15', ['15'])):
+        for now, level, sets in ((30, '15', ['15']), (4, '4', []), (15, '15', [])):
             self.config()
             self.shell('usb_volume_switched "$1"')
             (self.base/'sets').unlink(missing_ok=True)

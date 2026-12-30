@@ -458,7 +458,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
     delete) echo null > "$BASE/$3" ;;
 esac
 echo "$*" >> "$BASE/settings"'''),
-                ('dumpsys', ':'), ('am', ':'),
+                ('dumpsys', 'echo "- STREAM_MUSIC:"; echo "   Devices: hdmi"'), ('am', ':'),
                 ('magisk', f'echo value={zygisk}')):
             (stubs/name).write_text('#!/bin/sh\n' + body + '\n')
             (stubs/name).chmod(0o755)

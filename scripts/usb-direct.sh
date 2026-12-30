@@ -156,22 +156,26 @@ usb_volume_restore() {
     usb_remote "$1" 0
     [ -f "$1/usb-volume-before" ] || return 0
     rm -f "$1/usb-volume"
-    failed=0
-    usb_volume_device
-    if [ -n "$device" ]; then
-        # The volume in use is only turned down here, as from a line output's. If it was higher before, it is again after
-        # the next boot. Android saves it itself, a moment after a change.
-        level=$(sed -n "s/^volume_music_$device=\([0-9]*\)\$/\1/p" "$1/usb-volume-before")
-        level=${level:-$USB_VOLUME_START}
-        now=$(usb_volume_now)
-        if [ "${now:-99}" -gt "$level" ]; then
-            media volume --stream 3 --set "$level" </dev/null >/dev/null 2>&1
-            sleep 1
-            usb_volume_device
+    # The volume in use is only turned down here, as from a line output's. If it was higher before, it is again after the
+    # next boot. Android saves it itself, a moment after a change. If it doesn't say what the volume is, this looks again,
+    # and leaves it alone: it could be lower than the one before.
+    failed=1
+    for try in 1 2 3; do
+        usb_volume_device
+        if [ -z "$device" ]; then
+            # Music goes elsewhere, or nowhere while the Cube sleeps; without that line there was no answer.
+            case "$music" in *Devices:*) failed=0; break ;; esac
+        else
+            level=$(sed -n "s/^volume_music_$device=\([0-9]*\)\$/\1/p" "$1/usb-volume-before")
+            level=${level:-$USB_VOLUME_START}
             now=$(usb_volume_now)
-            [ -z "$device" ] || [ "${now:-99}" -le "$level" ] || failed=1
+            if [ -n "$now" ]; then
+                [ "$now" -gt "$level" ] || { failed=0; break; }
+                media volume --stream 3 --set "$level" </dev/null >/dev/null 2>&1
+            fi
         fi
-    fi
+        sleep 1
+    done
     if usb_volumes_write "$(cat "$1/usb-volume-before")" && [ "$failed" = 0 ]; then
         rm -f "$1/usb-volume-before"
     else
