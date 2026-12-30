@@ -18,6 +18,7 @@ Download the module ZIPs from [Releases](https://github.com/signde/firetv-passth
 | --- | --- |
 | `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm) for float stereo, [direct USB DAC output](#direct-usb-dac-output) and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
 | `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack and OpenSL ES apps](#zygisk-companion-for-audiotrack-and-opensl-es-apps). Requires Zygisk. |
+| `firetv-hdcp-guard-v*.zip` | Almost nobody. A separate, experimental and community-supported module for Cube 3 on PS7718.5826N, for development with an HDMI capture device. It keeps unprotected video in Kodi FEL and Wholphin FEL visible when HDCP fails. The output is then unencrypted. Read [its README](hdcp-guard/README.md) first. |
 
 For audio passthrough, Dolby Vision FEL or the [4K chroma settings](#4k-chroma-settings), the main ZIP is all you need.
 You can leave Zygisk, native-rate PCM and the overlay off.

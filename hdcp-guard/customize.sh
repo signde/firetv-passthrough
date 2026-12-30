@@ -1,0 +1,12 @@
+#!/system/bin/sh
+[ "$BOOTMODE" = true ] || abort "Install from Magisk in Fire OS."
+(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
+. "$MODPATH/firmware.sh"
+supported_firmware || abort "Fire TV Cube 3 with Fire OS PS7718.5826N only."
+set_perm_recursive "$MODPATH" 0 0 0755 0644 || abort "Cannot set module permissions."
+ui_print "EXPERIMENTAL and community-supported: the maintainer does not test or troubleshoot it."
+ui_print "When HDCP fails, unprotected playback in Kodi FEL and Wholphin FEL keeps its picture"
+ui_print "and sound. The HDMI output is then unencrypted. Protected video and other apps stay blanked."
+ui_print "Do not play protected streams through Kodi add-ons while this is on."
+ui_print "To switch it off, disable or remove this module in Magisk."
+ui_print "Reboot to apply."
