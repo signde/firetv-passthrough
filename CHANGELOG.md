@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (experimental)
+
+### Fire TV Cube (3rd gen)
+
+- Fixes a stale Dolby Vision enhancement frame that could cause vertical stripes in HDHomeRun after leaving FEL playback.
+- Fixes a hang that could leave the next app silent with choppy video after a short first write to the high-resolution PCM output.
+
+The following options require **PS7718.5826N** and are off by default.
+
+- [Full HDR10 bit depth](docs/video/hdr10.md) preserves 10-bit gradients for HDR10 and HLG on compatible HDMI connections.
+- [Correct Dolby Vision brightness](docs/video/brightness.md) corrects dark shades in display-led Dolby Vision. [Restore Dolby Vision levels](docs/video/levels.md) restores film metadata and lets compatible players tell the Cube when menus or subtitles are visible.
+- [Enable VC-1 decoder](docs/video/vc1.md) makes hardware decoding available to compatible players for older Blu-ray titles.
+- [Direct USB DAC output](docs/audio/usb-dac.md) lets compatible apps play stereo PCM at the source rate. This feature is experimental and community-supported. Keep volume control on for headphones. Line output runs at full volume.
+
+Thanks to [en6ads](https://github.com/en6ads) for the picture controls, VC-1 support, USB DAC work and PCM fix.
+
+### Installation and documentation
+
+- Both installers verify the packaged defaults and payload manifest before restoring your settings.
+- The [documentation](docs/index.md) now includes device and player compatibility, setup guides, troubleshooting and technical references.
+
+### Fire TV Stick 4K Max (2nd gen)
 
 - Adds Karat audio profiles for RS8186.3977N, RS8187.4052N and RS8187.4055N. RS8185.3879N, RS8185.3891N and RS8185.3898N match an existing profile.
 - Thanks to [wified](https://xdaforums.com/posts/90878057/) for testing RS8186.3977N. See [app results](docs/players/compatibility.md) for the Plex 10.6 limitations. The other five builds passed static review only.

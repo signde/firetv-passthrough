@@ -32,7 +32,7 @@ version string. Runtime guards still check the exact reviewed kernel/sites.
 ```sh
 GAZELLE_WORK=/path/to/prepared/work ./tools/build-video.sh
 python3 build.py --fetch-runtime
-python3 tests/package.py dist/firetv-av-v0.2.11.zip
+python3 tests/package.py dist/firetv-av-v0.3.0.zip
 ```
 
 `src/vc1/*.patch` holds the byte changes behind **Enable VC-1 decoder**, one file per set of Fire OS media libraries.
@@ -73,7 +73,7 @@ in sync. Use the same version code in `settings-app/AndroidManifest.xml` and omi
 the `-experimental` suffix from the APK version name. Rebuild the [signed app](#fire-tv-av-app)
 before packaging. The main module includes the APK.
 
-Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.2.11.zip`
+Run `python3 build.py`, then `python3 tests/package.py dist/firetv-av-v0.3.0.zip`
 to verify both ZIPs. Run `python3 tools/build_source_bundle.py` to refresh the
 Frida source and notices archive. Publish both module ZIPs, the Frida archive,
 all three SHA-256 files, the signed update manifest and the matching project source.

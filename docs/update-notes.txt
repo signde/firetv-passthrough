@@ -1,7 +1,9 @@
-Two optional 4K picture settings for Cube 3. Compatible players can follow the video’s chroma position and preserve more color detail in progressive HDR10 and SDR.
+Cube 3 on PS7718.5826N gets optional HDR10 and HLG bit-depth correction, Dolby Vision brightness and metadata controls, VC-1 hardware decoding and experimental direct USB DAC output. All are off by default. Keep USB volume control on for headphones.
 
-Both options are off by default. Update your player, choose the options in Picture filters and reboot. Bypassing deinterlacing also skips its noise reduction and deblocking.
+Fixes vertical stripes after FEL playback and a PCM hang that could leave the next app silent. Both installers now check more files before upgrading.
 
-Thanks to en6ads for the research and test patterns.
+Stick 4K Max 2 adds audio support through RS8187.4055N.
+
+Thanks to en6ads and wified.
 
 Experimental. Use at your own risk. If it breaks, you keep both pieces.
