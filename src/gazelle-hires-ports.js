@@ -17,12 +17,30 @@
 // restarts. After a short write, count what it lacks as played, and give a slot
 // back if that completes a period. So a write still waits until the queue has
 // room for a period, but no longer once it is dry.
+//
+// A port's queue holds two periods, and hr_task plays 384 frames at a time. After
+// a first write below 192 frames, even a full queue never has enough to play: the
+// next write goes on in port_push without a pause, forever. After a longer one it
+// goes on like that until there is room. Fire OS writes 1536 frames at a time to
+// these streams, so open the port with that period. A shorter first write then
+// counts as a short write.
 const GAZELLE_HIRES_PORT_CODE_HASH = '05579767fd39881e74803df945e3d95253fae5508824dd5cd02d1cc5485c07d2';
 // port_open to port_commit, and hr_task, which plays from the ports with the renderer's mutex held.
 const GAZELLE_HIRES_QUEUE_CODE = [
   [0x3dff4, 0x718, '5f4ff849ee385a5c5b5329b25a8c55fd6183048b9dffb900eae319b2473002a6'],
   [0x3ea78, 0x5e8, '434566cce25300c1d0c347fef66e87d637bcb536244b43402ba31ce5f3b569f0']
 ];
+
+const GAZELLE_HIRES_PERIOD = 1536;
+
+// An app can send short writes all the time: log 1, 2, 4, 8 and so on, with the count.
+function countGazelleHires(event, kind) {
+  let count = 0;
+  return data => {
+    count++;
+    if ((count & (count - 1)) === 0) event(kind, {...data, count});
+  };
+}
 
 // Returns a function to call after each hires_chk_render, on the writing thread.
 function returnGazelleHiresSlots(hal, enabled, event) {
@@ -33,7 +51,7 @@ function returnGazelleHiresSlots(hal, enabled, event) {
   const libc = Process.getModuleByName('libc.so');
   const [lock, unlock, post] = ['pthread_mutex_lock', 'pthread_mutex_unlock', 'sem_post'].map(name =>
     new NativeFunction(libc.getExportByName(name), 'int', ['pointer']));
-  let count = 0;
+  const returnedSlot = countGazelleHires(event, 'hires-port-slot-returned');
   return (stream, size) => {
     const port = stream.add(0x468).readPointer();
     if (!enabled() || port.isNull()) return;
@@ -53,11 +71,27 @@ function returnGazelleHiresSlots(hal, enabled, event) {
     } finally {
       unlock(mutex);
     }
-    if (!returned) return;
-    // An app can send short writes all the time: log slots 1, 2, 4, 8 and so on, with the count.
-    count++;
-    if ((count & (count - 1)) === 0) event('hires-port-slot-returned', {size, period, count});
+    if (returned) returnedSlot({size, period});
   };
+}
+
+// Only hires_chk_render calls port_open(config, bytes of the first write, 2 slots, ...). Its code is checked with the
+// queue's, and so is the function in it that returns the bytes of a frame.
+function openGazelleHiresPort(hal, enabled, event) {
+  const open = hal.getExportByName('port_open');
+  if (!open.equals(hal.base.add(0x3dff5))) throw new Error('Unreviewed hi-res queue code');
+  const frameSize = new NativeFunction(hal.base.add(0x3e105), 'uint32', ['pointer']);
+  const raised = countGazelleHires(event, 'hires-port-period-raised');
+  return Interceptor.attach(open, {
+    onEnter(args) {
+      if (!enabled()) return;
+      const size = args[1].toUInt32();
+      const period = GAZELLE_HIRES_PERIOD * frameSize(args[0]);
+      if (size >= period) return;
+      args[1] = ptr(period);
+      raised({size, period});
+    }
+  });
 }
 
 function guardGazelleHiresPorts(hal, hooks, enabled, event) {
@@ -78,6 +112,14 @@ function guardGazelleHiresPorts(hal, hooks, enabled, event) {
       returnSlots = returnGazelleHiresSlots(hal, enabled, event);
     } catch (e) {
       event('hires-port-slots-skipped', {reason:String(e)});
+    }
+    // The first write needs both: with a longer period it is a short write.
+    if (returnSlots) {
+      try {
+        pending.push(openGazelleHiresPort(hal, enabled, event));
+      } catch (e) {
+        event('hires-port-period-skipped', {reason:String(e)});
+      }
     }
     pending.push(Interceptor.attach(render, {
       onEnter(args) {
