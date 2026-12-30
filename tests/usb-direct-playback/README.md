@@ -1,7 +1,7 @@
 # Checking what a USB DAC gets
 
 Records what Fire OS's USB driver sends to a USB DAC on a rooted Cube 3 and compares it with the source, sample by
-sample. For [direct USB DAC output](../../README.md#direct-usb-dac-output). Nothing here goes into the module ZIP.
+sample. For [direct USB DAC output](../../docs/audio/usb-dac.md). Nothing here goes into the module ZIP.
 
 | File | What it is |
 |---|---|

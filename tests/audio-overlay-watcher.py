@@ -5,7 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]/'modules/main'
 script = (ROOT/'scripts/audio-overlay.sh').read_text()
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)

@@ -5,7 +5,7 @@ set -eu
 if [ "$(uname -s)" = Darwin ]; then
     sed() { command sed -i '' "$2" "$3"; }
 fi
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../modules/main" && pwd)
 MODDIR=$(mktemp -d)
 trap 'rm -rf "$MODDIR"' EXIT
 cp "$root/config.sh" "$MODDIR/"

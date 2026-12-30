@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="580" height="320" viewBox="0 0 580 320" fill="none">
+  <defs>
+    <linearGradient id="signal">
+      <stop stop-color="#70cea0"/><stop offset=".52" stop-color="#bcff57"/><stop offset="1" stop-color="#efff8d"/>
+    </linearGradient>
+    <linearGradient id="shade" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#c1ff51" stop-opacity=".32"/><stop offset="1" stop-color="#8aff47" stop-opacity=".01"/>
+    </linearGradient>
+    <linearGradient id="meter">
+      <stop stop-color="#72ce95"/><stop offset=".7" stop-color="#c6f74b"/><stop offset=".925" stop-color="#fcce41"/><stop offset="1" stop-color="#ffa527"/>
+    </linearGradient>
+    <pattern id="grid" width="38" height="32" patternUnits="userSpaceOnUse">
+      <path d="M38 0H0V32" stroke="#c5ffad" stroke-opacity=".19"/>
+    </pattern>
+    <path id="curve" d="M0 222C178 221 233 204 279 167S334 29 421 17C447 13 468 13 494 13"/>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+  <g transform="translate(46 24)">
+    <rect width="494" height="224" fill="url(#grid)"/>
+    <path d="M0 222C178 221 233 204 279 167S334 29 421 17C447 13 468 13 494 13V224H0Z" fill="url(#shade)"/>
+    <use href="#curve" stroke="#b4ff48" stroke-width="6" filter="url(#glow)" opacity=".6"/>
+    <use href="#curve" stroke="url(#signal)" stroke-width="3"/>
+    <path d="M0 251H494M0 265H494" stroke="#b3ed96" stroke-width="8" opacity=".12"/>
+    <path d="M0 251H494M0 265H426" stroke="url(#meter)" stroke-width="8" stroke-dasharray="4 2"/>
+  </g>
+</svg>

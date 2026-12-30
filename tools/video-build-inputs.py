@@ -5,20 +5,20 @@ import json
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parent
-STAMP = ROOT/'video/build-inputs.json'
-PAYLOADS = [f'video/fel/{profile}/dvfel.ko' for profile in ('ps7702', 'ps7711', 'ps7712', 'ps7713', 'ps7714_5503', 'ps7714_5506', 'ps7714_5507', 'ps7715', 'ps7717', 'ps7717_5746', 'ps7718')]
+ROOT = Path(__file__).resolve().parents[1]
+STAMP = ROOT/'modules/main/video/build-inputs.json'
+PAYLOADS = [f'modules/main/video/fel/{profile}/dvfel.ko' for profile in ('ps7702', 'ps7711', 'ps7712', 'ps7713', 'ps7714_5503', 'ps7714_5506', 'ps7714_5507', 'ps7715', 'ps7717', 'ps7717_5746', 'ps7718')]
 PAYLOADS += [path.replace('/fel/', '/chroma/').replace('dvfel.ko', 'ftav_chroma.ko') for path in PAYLOADS]
-PAYLOADS += [f'video/mvc3d/{profile}/mvc3d.ko' for profile in ('ps7718',)]
-PAYLOADS += [f'video/hdr10/{profile}/ftav_hdr10.ko' for profile in ('ps7718',)]
-PAYLOADS += [f'video/dvblack/{profile}/ftav_dvblack.ko' for profile in ('ps7718',)]
-PAYLOADS += [f'video/dvlevels/{profile}/ftav_dvlevels.ko' for profile in ('ps7718',)]
+PAYLOADS += [f'modules/main/video/mvc3d/{profile}/mvc3d.ko' for profile in ('ps7718',)]
+PAYLOADS += [f'modules/main/video/hdr10/{profile}/ftav_hdr10.ko' for profile in ('ps7718',)]
+PAYLOADS += [f'modules/main/video/dvblack/{profile}/ftav_dvblack.ko' for profile in ('ps7718',)]
+PAYLOADS += [f'modules/main/video/dvlevels/{profile}/ftav_dvlevels.ko' for profile in ('ps7718',)]
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def current():
-    paths = [ROOT/'build-video.sh', ROOT/'video-build-inputs.py']
+    paths = [ROOT/'tools/build-video.sh', ROOT/'tools/video-build-inputs.py']
     for directory in ('src/fel', 'src/mvc3d', 'src/chroma', 'src/hdr10', 'src/dvblack', 'src/dvlevels'):
         for p in (ROOT/directory).rglob('*'):
             if not p.is_file() or 'node_modules' in p.parts or p.name == 'guard-local.ts':
@@ -35,7 +35,7 @@ if __name__ == '__main__':
         print('Recorded video source/payload hashes')
     elif sys.argv[1:] == ['check']:
         if not STAMP.is_file() or json.loads(STAMP.read_text()) != values:
-            raise SystemExit('Video sources/payloads changed: run build-video.sh before packaging')
+            raise SystemExit('Video sources/payloads changed: run tools/build-video.sh before packaging')
         print('Verified video source/payload hashes')
     else:
-        raise SystemExit('Usage: video-build-inputs.py record|check')
+        raise SystemExit('Usage: tools/video-build-inputs.py record|check')

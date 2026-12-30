@@ -1,0 +1,120 @@
+site_name: Fire TV AV
+site_url: https://signde.github.io/firetv-passthrough/
+site_description: Setup and playback guides for Fire TV AV on rooted Fire TV Cube 3 and Fire TV Stick 4K Max 2 devices.
+repo_url: https://github.com/signde/firetv-passthrough
+repo_name: signde/firetv-passthrough
+edit_uri: ""
+exclude_docs: |
+  requirements.txt
+  update-notes.txt
+hooks:
+  - tools/docs.py
+watch:
+  - CHANGELOG.md
+  - NOTICE.md
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    anchors: warn
+    unrecognized_links: warn
+    absolute_links: warn
+theme:
+  name: material
+  font: false
+  favicon: assets/icon.png
+  icon:
+    logo: material/television-play
+    repo: fontawesome/brands/github
+  palette:
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+extra_css:
+  - assets/guide.css
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - tables
+  - attr_list
+  - md_in_html
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - toc:
+      permalink: true
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: start/install.md
+      - Supported firmware: start/firmware.md
+      - Feature compatibility: start/features.md
+      - Updates and removal: start/updates.md
+      - Cube 3 FAQ: start/faq.md
+  - Audio:
+      - Passthrough: audio/passthrough.md
+      - Native-rate PCM: audio/native-rate-pcm.md
+      - Zygisk companion: audio/companion.md
+      - Release when needed: audio/handoff.md
+      - Direct USB DAC output: audio/usb-dac.md
+      - Mono movie tracks: audio/mono.md
+      - Hide AC-4 decoder: audio/ac4.md
+  - Video:
+      - Dolby Vision FEL: video/fel.md
+      - 4K chroma corrections: video/chroma.md
+      - Full HDR10 bit depth: video/hdr10.md
+      - Dolby Vision brightness: video/brightness.md
+      - Restore DV levels: video/levels.md
+      - Picture filters: video/filters.md
+      - VC-1 decoding: video/vc1.md
+      - Blu-ray 3D: video/mvc.md
+  - Players:
+      - Compatible players: players/index.md
+      - Audio results by app: players/compatibility.md
+      - Kodi FEL: players/kodi.md
+      - Wholphin FEL: players/wholphin.md
+      - Felo: players/felo.md
+      - VLC FEL: players/vlc.md
+      - Third-party players: players/other.md
+  - Utilities:
+      - Developer Tools audio overlay: utilities/overlay.md
+      - Missing remote prompt: utilities/remote.md
+  - Troubleshooting:
+      - Installation and recovery: help/index.md
+      - Audio: help/audio.md
+      - Video: help/video.md
+      - Known limitations: help/limitations.md
+      - Report an issue: help/report.md
+  - Reference:
+      - How it works: reference/overview.md
+      - ADB configuration: reference/adb.md
+      - Playback tests:
+          - PCM: reference/pcm-tests.md
+          - USB DAC: reference/usb-tests.md
+      - Player interfaces:
+          - Dolby Vision FEL: FEL-INTERFACE.md
+          - Chroma controls: CHROMA-INTERFACE.md
+          - Dolby Vision levels: DV-LEVELS-INTERFACE.md
+          - Blu-ray 3D: MVC3D-INTERFACE.md
+      - Building: BUILDING.md
+      - Changelog: CHANGELOG.md
+      - Credits and licenses: NOTICE.md

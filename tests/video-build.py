@@ -8,20 +8,20 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-stamp = root/'video/build-inputs.json'
+stamp = root/'modules/main/video/build-inputs.json'
 with tempfile.TemporaryDirectory() as directory:
     temp = Path(directory)
-    for name in [*json.loads(stamp.read_text()), 'video/build-inputs.json']:
+    for name in [*json.loads(stamp.read_text()), 'modules/main/video/build-inputs.json']:
         dest = temp/name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root/name, dest)
-    command = ['python3', str(temp/'video-build-inputs.py'), 'check']
+    command = ['python3', str(temp/'tools/video-build-inputs.py'), 'check']
     subprocess.run(command, check=True)
-    for name in ('src/fel/ps7702/dvfel_sc2.c', 'video/fel/ps7702/dvfel.ko',
-                 'src/chroma/ftav_chroma.c', 'video/chroma/ps7718/ftav_chroma.ko',
-                 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko',
-                 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko',
-                 'src/dvlevels/ftav_dvlevels.c', 'video/dvlevels/ps7718/ftav_dvlevels.ko'):
+    for name in ('src/fel/ps7702/dvfel_sc2.c', 'modules/main/video/fel/ps7702/dvfel.ko',
+                 'src/chroma/ftav_chroma.c', 'modules/main/video/chroma/ps7718/ftav_chroma.ko',
+                 'src/hdr10/ftav_hdr10.c', 'modules/main/video/hdr10/ps7718/ftav_hdr10.ko',
+                 'src/dvblack/ftav_dvblack.c', 'modules/main/video/dvblack/ps7718/ftav_dvblack.ko',
+                 'src/dvlevels/ftav_dvlevels.c', 'modules/main/video/dvlevels/ps7718/ftav_dvlevels.ko'):
         path = temp/name
         saved = path.read_bytes()
         path.write_bytes(saved+b'changed')
@@ -88,7 +88,7 @@ for build, kernel, digest, profile in (
     ('PS7717.5746N', '5.4.125-ab35', driver, None),
     ('PS7718.5826N', '5.4.125-ab35', 'unknown', None),
 ):
-    result = subprocess.run(['sh', '-c', selector, 'sh', str(root)],
+    result = subprocess.run(['sh', '-c', selector, 'sh', str(root/'modules/main')],
                             env={**os.environ, 'BUILD': build, 'KERNEL': kernel, 'DRIVER': digest},
                             text=True, capture_output=True)
     assert (result.returncode == 0) == (profile is not None), (build, kernel)

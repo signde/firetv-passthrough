@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """The Zygisk companion's install and boot scripts (native-pcm/) in an isolated shell harness."""
-import hashlib
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+from installer import InstallerChecks, write_manifest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class NativePcm(unittest.TestCase):
+class NativePcm(InstallerChecks, unittest.TestCase):
+    payload_files = ('zygisk/armeabi-v7a.so', 'post-fs-data.sh')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='native-pcm-')
         self.base = Path(self.temp.name)
@@ -20,15 +23,12 @@ class NativePcm(unittest.TestCase):
         self.ftav.mkdir(parents=True)
         self.module.mkdir()
         for name in ('module.prop', 'customize.sh', 'post-fs-data.sh', 'config.sh'):
-            text = (ROOT/'native-pcm'/name).read_text().replace('/data/adb', str(self.adb))
+            text = (ROOT/'modules/native-pcm'/name).read_text().replace('/data/adb', str(self.adb))
             text = text.replace('/vendor/etc/usb_audio_policy_configuration.xml', str(self.base/'usb-policy'))
             (self.module/name).write_text(text)
         (self.module/'zygisk').mkdir()
         (self.module/'zygisk/armeabi-v7a.so').write_bytes(b'test-library')
-        manifest = ''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.relative_to(self.module).as_posix() + '\n'
-                           for p in sorted(self.module.rglob('*')) if p.is_file()
-                           and p.name not in ('customize.sh', 'config.sh'))
-        (self.module/'payload.sha256').write_text(manifest)
+        write_manifest(self.module)
         magisk = self.adb/'magisk'
         magisk.mkdir()
         (magisk/'magisk').write_text('#!/bin/sh\necho "value=$TEST_ZYGISK"\n')

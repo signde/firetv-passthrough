@@ -8,7 +8,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public class SignUpdate {
     public static void main(String[] args) throws Exception {
         Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(Paths.get("module.prop"))) { p.load(in); }
+        try (InputStream in = Files.newInputStream(Paths.get("modules/main/module.prop"))) { p.load(in); }
         String version = p.getProperty("version").replaceFirst("-experimental$", "");
         File main = new File("dist/firetv-av-v" + version + ".zip");
         File pcm = new File("dist/firetv-av-native-pcm-v" + version + ".zip");

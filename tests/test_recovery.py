@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[1]/'modules/main'
 
 class RecoveryTests(unittest.TestCase):
     def run_shell(self, script):

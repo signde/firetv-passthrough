@@ -75,7 +75,7 @@ class Vc1(unittest.TestCase):
             if line.startswith('file '):
                 _, file, _, changed = line.split()
                 self.expected[file[1:]] = changed
-        script = (ROOT/'scripts/vc1.sh').read_text()
+        script = (ROOT/'modules/main/scripts/vc1.sh').read_text()
         self.assertEqual(script.count('=/vendor/etc/'), 2)
         script = script.replace('=/vendor/etc/', f'={self.root}/vendor/etc/')
         for place in ('/system/lib/', '/vendor/lib/'):
@@ -194,7 +194,7 @@ echo "$*" >> "$ROOT/property-log"''')
         # hide-ac4.sh runs first and has already put its own list over the original.
         ac4 = '        <MediaCodec name="OMX.amlogic.audio.decoder.ac4" type="audio/ac4" />\n'
         self.codecs.write_text(CODECS.replace('    </Decoders>', ac4 + '    </Decoders>'))
-        script = (ROOT/'scripts/hide-ac4.sh').read_text()
+        script = (ROOT/'modules/main/scripts/hide-ac4.sh').read_text()
         for old, new in (('=/vendor/etc/', f'={self.root}/vendor/etc/'), ('mktemp /dev/', f'mktemp {self.root}/')):
             self.assertEqual(script.count(old), 1)
             script = script.replace(old, new)

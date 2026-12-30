@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-root=Path(__file__).resolve().parents[1]
+root=Path(__file__).resolve().parents[1]/'modules/main'
 spec=importlib.util.spec_from_file_location('reference',root/'scripts/patch_karat_aparam.py')
 ref=importlib.util.module_from_spec(spec);spec.loader.exec_module(ref)
 parser=argparse.ArgumentParser(description=__doc__)

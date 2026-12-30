@@ -2,7 +2,7 @@
 """Exercise the real DTS worker across a HAL replacement during attachment."""
 from pathlib import Path
 import hashlib, os, subprocess, tempfile
-root=Path(__file__).resolve().parents[1]
+root=Path(__file__).resolve().parents[1]/'modules/main'
 for scenario,expected,attempts in [('replace','ACTIVE',2),('same','ATTACH_FAILED',1),('repeated','BLOCKED',3)]:
  with tempfile.TemporaryDirectory() as d:
   base=Path(d);mod=base/'module';mod.mkdir();(mod/'bin').mkdir();proc=base/'proc';proc.mkdir()

@@ -15,7 +15,10 @@ import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from installer import InstallerChecks, write_manifest
+
+MODULES = Path(__file__).resolve().parents[1]/'modules'
+ROOT = MODULES/'main'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--stock', required=True, type=Path)
 args = parser.parse_args()
@@ -24,7 +27,9 @@ FIXED = '690cfd8c33e3c02d68c7e0d1c51415530907bcf41f1cf8784186ba17c897e4f2'
 IDS = ('gazelle_ddplus_bypass', 'firetv_dtshd_passthrough', 'firetv_video')
 
 
-class Unified(unittest.TestCase):
+class Unified(InstallerChecks, unittest.TestCase):
+    payload_files = ('verify-firmware.sh', 'bin/frida-inject', 'scripts/legacy.sh')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='unified-audio-')
         self.base = Path(self.temp.name)
@@ -64,16 +69,11 @@ while [ ! -f "$MODDIR/{other}.start" ]; do
     sleep 0.01
 done
 ''')
-        self.hash_payload()
+        self.installer_template = (self.module/'customize.sh').read_bytes()
+        write_manifest(self.module)
 
     def tearDown(self):
         self.temp.cleanup()
-
-    def hash_payload(self):
-        manifest = ''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(self.module))+'\n'
-                           for p in sorted(self.module.rglob('*')) if p.is_file()
-                           and p.name not in ('payload.sha256', 'customize.sh', 'README.md', 'config.sh'))
-        (self.module/'payload.sha256').write_text(manifest)
 
     def legacy(self, parent='modules', ident=IDS[0], marker=None):
         p = self.adb/parent/ident
@@ -124,28 +124,10 @@ flock() { return 0; }
         for name, text in (('usb-volume', ''), ('usb-volume-before', 'volume_music_usb_headset=15\n'), ('usb-remote', '')):
             self.assertFalse((self.module/name).exists())
             (old/name).write_text(text)
+            # Each install starts with a fresh copy of the packaged config.
+            cfg.write_text(defaults)
             self.assertEqual(self.install().returncode, 0)
             self.assertEqual((self.module/name).read_text(), text)
-
-    def test_unfinished_unpacking_aborts(self):
-        # abort lets Magisk remove the copy. A shell that only stops leaves it for the next boot.
-        def check(name, damage):
-            path = self.module/name
-            content = path.read_bytes()
-            try:
-                damage(path, content)
-                result = self.install()
-            finally:
-                path.write_bytes(content)
-            self.assertEqual((result.returncode, result.stderr), (1, 'Module payload checksum mismatch.\n'))
-        for name in ('verify-firmware.sh', 'bin/frida-inject', 'scripts/legacy.sh', 'payload.sha256'):
-            with self.subTest(missing=name):
-                check(name, lambda path, content: path.unlink())
-        for name in ('verify-firmware.sh', 'bin/frida-inject', 'scripts/legacy.sh'):
-            with self.subTest(damaged=name):
-                check(name, lambda path, content: path.write_bytes(bytes([content[0] ^ 0x20]) + content[1:]))
-        result = self.install()
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_action_opens_app_only_on_cube(self):
         before = (self.module/'config.sh').read_bytes()
@@ -239,7 +221,8 @@ flock() { return 0; }
         for worker in ('dolby', 'dts'):
             (self.module/f'scripts/{worker}-service.sh').write_text(
                 'i=0; while [ ! -f "$MODDIR/usb.start" ] && [ $i -lt 100 ]; do i=$((i+1)); sleep 0.05; done\n')
-        self.hash_payload()
+        (self.module/'customize.sh').write_bytes(self.installer_template)
+        write_manifest(self.module)
         result = self.service()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.module/'usb.start').exists())
@@ -454,7 +437,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 (native/'zygisk').mkdir()
                 (native/'zygisk/armeabi-v7a.so').write_bytes(b'test-library')
             (native/'module.prop').write_text('id=firetv_native_pcm\n')
-            (native/'config.sh').write_text((ROOT/'native-pcm/config.sh').read_text().replace(
+            (native/'config.sh').write_text((MODULES/'native-pcm/config.sh').read_text().replace(
                 'MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}').replace(
                 'HIRES_HANDOFF=0\n', '' if handoff is None else f'HIRES_HANDOFF={handoff}\n'))
             for name in companion_files:
@@ -610,7 +593,7 @@ echo "$*" >> "$BASE/settings"'''),
             self.assertEqual((result, fields), ('ok', expected), options)
         # Each switch edits only its own line, in its own module's config.
         main = (ROOT/'config.sh').read_text()
-        companion = (ROOT/'native-pcm/config.sh').read_text()
+        companion = (MODULES/'native-pcm/config.sh').read_text()
         result, fields, config, native = self.bridge('pcm1', companion=True, companion_files=('active',))
         self.assertEqual((result, fields[0]), ('ok', '1'))
         self.assertEqual(config, main.replace('ENABLE_NATIVE_RATE_PCM=0', 'ENABLE_NATIVE_RATE_PCM=1'))
@@ -694,7 +677,7 @@ echo "$*" >> "$BASE/settings"'''),
         self.assertEqual(fields[2:], ('1', 'enabled'))
         # The switch edits only its own line in the companion's config.
         main = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', 'ENABLE_NATIVE_RATE_PCM=1')
-        companion = (ROOT/'native-pcm/config.sh').read_text()
+        companion = (MODULES/'native-pcm/config.sh').read_text()
         for mono in (0, 1):
             saved = companion.replace('MONO_MOVIE_CENTER=0', f'MONO_MOVIE_CENTER={mono}')
             enabled = saved.replace('HIRES_HANDOFF=0', 'HIRES_HANDOFF=1')
@@ -796,7 +779,8 @@ disable_legacy_modules "$ADB_ROOT"
     def test_karat_never_starts_video_worker(self):
         (self.module/'video').mkdir()
         (self.module/'video/service.sh').write_text('touch "$1/video-started"\n')
-        self.hash_payload()
+        (self.module/'customize.sh').write_bytes(self.installer_template)
+        write_manifest(self.module)
         self.assertEqual(self.install(TEST_DEVICE='karat').returncode, 0)
         shutil.copyfile(self.module/'system/bin/aparam', self.utility)
         result = self.service(TEST_DEVICE='karat')

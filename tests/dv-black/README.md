@@ -94,7 +94,7 @@ both have to end with `RESULT: exact, every value as in the file`.
 
 For HDR10 the capture would be converted to SDR, so `capture.sh` loads a small helper for
 the moment of the capture. The picture on the display doesn't change. Build it like the
-other kernel helpers in `build-video.sh`, with `M=/module-src/tests/dv-black/vdinraw`, and
+other kernel helpers in `tools/build-video.sh`, with `M=/module-src/tests/dv-black/vdinraw`, and
 put it next to `capture.sh` as `ftav_vdinraw-ps7718.ko`.
 
 ### Streaming apps

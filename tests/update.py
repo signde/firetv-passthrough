@@ -8,7 +8,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 main, pcm = 'firetv_passthrough', 'firetv_native_pcm'
-props = dict(line.split('=', 1) for line in (root/'module.prop').read_text().splitlines())
+props = dict(line.split('=', 1) for line in (root/'modules/main/module.prop').read_text().splitlines())
 version = props['version'].split('-')[0]
 code = props['versionCode']
 manifest = root/'dist/firetv-av-update.txt'
@@ -78,7 +78,7 @@ case "$CASE:$id" in
 esac
 ''')
     magisk.chmod(0o700)
-    worker = (root/'scripts/update.sh').read_text()
+    worker = (root/'modules/main/scripts/update.sh').read_text()
     worker = worker.replace('base=/data/adb', 'base=$PWD').replace('/dev/firetv-av-', './firetv-av-')
     worker = worker.replace('/system/bin/content', 'content').replace('/system/bin/app_process', 'app_process')
     worker = worker.replace('/system/bin/reboot', 'touch restarted')

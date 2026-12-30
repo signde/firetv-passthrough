@@ -3,7 +3,12 @@
 [ "$BOOTMODE" = true ] || abort "Install from Magisk in Fire OS."
 [ "$(getprop ro.product.device)" = gazelle ] || abort "Fire TV Cube 3 only."
 [ "$(getprop ro.build.version.sdk)" = 28 ] || abort "Fire OS 7 (Android 9) only."
-(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
+# Check the complete manifest and packaged defaults before migrating settings.
+(
+    cd "$MODPATH" &&
+    printf '%s\n' '@PAYLOAD_SHA256@  payload.sha256' '@CONFIG_SHA256@  config.sh' | sha256sum -c - &&
+    sha256sum -c payload.sha256
+) >/dev/null 2>&1 || abort "Module payload checksum mismatch."
 set_perm_recursive "$MODPATH" 0 0 0755 0644 || abort "Cannot set module permissions."
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755 || abort "Cannot set boot script permissions."
 # An update keeps the installed module's settings.

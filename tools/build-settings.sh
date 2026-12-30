@@ -18,5 +18,5 @@ javac --release 8 -classpath "$api" -d "$stage/classes" "$app"/src/net/signde/fi
 "$bt/zipalign" -f 4 "$stage/base.apk" "$stage/aligned.apk"
 "$bt/apksigner" sign --ks "${FTAV_KEYSTORE:?Set FTAV_KEYSTORE}" --ks-key-alias "${FTAV_KEY_ALIAS:?Set FTAV_KEY_ALIAS}" --ks-pass "file:${FTAV_PASSWORD_FILE:?Set FTAV_PASSWORD_FILE}" --v4-signing-enabled false --out "$stage/signed.apk" "$stage/aligned.apk"
 "$bt/apksigner" verify "$stage/signed.apk"
-cp "$stage/signed.apk" "$root/bin/FireTVAV.apk"
-(cd "$root" && shasum -a 256 bin/FireTVAV.apk settings-app/AndroidManifest.xml settings-app/src/net/signde/firetvav/*.java settings-app/res/drawable-nodpi/*.png tools/build-settings.sh > settings-app/build.sha256)
+cp "$stage/signed.apk" "$root/modules/main/bin/FireTVAV.apk"
+(cd "$root" && shasum -a 256 modules/main/bin/FireTVAV.apk settings-app/AndroidManifest.xml settings-app/src/net/signde/firetvav/*.java settings-app/res/drawable-nodpi/*.png tools/build-settings.sh > settings-app/build.sha256)

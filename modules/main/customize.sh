@@ -3,7 +3,12 @@
 [ "$BOOTMODE" = true ] || abort "Install from Magisk in Fire OS."
 # Before loading any module file: if unpacking stopped early, a missing file would end this script without
 # abort, and Magisk would use the unfinished copy after the next reboot.
-(cd "$MODPATH" && sha256sum -c payload.sha256 >/dev/null 2>&1) || abort "Module payload checksum mismatch."
+# Check the complete manifest and packaged defaults before migrating settings.
+(
+    cd "$MODPATH" &&
+    printf '%s\n' '@PAYLOAD_SHA256@  payload.sha256' '@CONFIG_SHA256@  config.sh' | sha256sum -c - &&
+    sha256sum -c payload.sha256
+) >/dev/null 2>&1 || abort "Module payload checksum mismatch."
 . "$MODPATH/verify-firmware.sh"
 verify_firmware "$MODPATH" || abort "Unsupported audio libraries."
 [ -x /system/bin/aparam ] || abort "Required audio parameter utility is missing."

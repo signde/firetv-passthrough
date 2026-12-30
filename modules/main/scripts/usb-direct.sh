@@ -160,7 +160,9 @@ usb_volume_restore() {
     # next boot. Android saves it itself, a moment after a change. If it doesn't say what the volume is, this looks again,
     # and leaves it alone: it could be lower than the one before.
     failed=1
-    for try in 1 2 3; do
+    # A write on the third attempt still needs a readback. The final pass must never set the volume.
+    for try in 1 2 3 verify; do
+        [ "$try" = 1 ] || sleep 1
         usb_volume_device
         if [ -z "$device" ]; then
             # Music goes elsewhere, or nowhere while the Cube sleeps; without that line there was no answer.
@@ -171,10 +173,13 @@ usb_volume_restore() {
             now=$(usb_volume_now)
             if [ -n "$now" ]; then
                 [ "$now" -gt "$level" ] || { failed=0; break; }
+                [ "$try" != verify ] || break
                 media volume --stream 3 --set "$level" </dev/null >/dev/null 2>&1
+                continue
             fi
         fi
-        sleep 1
+        # Without a write, three missing readings are enough.
+        [ "$try" != 3 ] || break
     done
     if usb_volumes_write "$(cat "$1/usb-volume-before")" && [ "$failed" = 0 ]; then
         rm -f "$1/usb-volume-before"

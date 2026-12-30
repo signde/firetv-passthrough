@@ -1577,7 +1577,7 @@ void testSettings() {
     if (shared != nullptr) munmap(shared, kSharedSize);
     shared = nullptr;
     // The config.sh the module ships.
-    int shipped = ::open("native-pcm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int shipped = ::open("modules/native-pcm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     handoff = monoCenter = false;
     CHECK(shipped >= 0);
     readConfig(shipped);

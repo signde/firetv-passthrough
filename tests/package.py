@@ -6,9 +6,30 @@ import re
 import sys
 import zipfile
 
+def check_layout(files, module):
+    # The checkout has separate module trees. Magisk sees each at the ZIP root.
+    source = Path(__file__).resolve().parents[1] / 'modules' / module
+    assert not any(name.startswith('modules/') or name.endswith('.mod.c') for name in files)
+    for name in ('module.prop', 'config.sh', 'post-fs-data.sh'):
+        assert files[name] == (source / name).read_bytes(), name
+    if module == 'main':
+        for name in ('action.sh', 'service.sh', 'verify-firmware.sh'):
+            assert files[name] == (source / name).read_bytes(), name
+    else:
+        assert files['zygisk/armeabi-v7a.so'] == (source / 'zygisk/armeabi-v7a.so').read_bytes()
+
+
+def check_installer(files):
+    for name in ('payload.sha256', 'config.sh'):
+        digest = hashlib.sha256(files[name]).hexdigest()
+        assert f'{digest}  {name}'.encode() in files['customize.sh'], name
+        assert f'  {name}\n'.encode() not in files['payload.sha256'], name
+
 with zipfile.ZipFile(sys.argv[1]) as archive:
     files = {name: archive.read(name) for name in archive.namelist()}
 assert not any('__pycache__' in name or name.endswith(('.pyc', '.pyo', '.DS_Store')) for name in files)
+check_installer(files)
+check_layout(files, 'main')
 assert 'skip_mount' not in files, 'Karat requires the Magisk overlay'
 assert b'SKIPMOUNT=true' not in files['customize.sh']
 assert b'id=firetv_passthrough\n' in files['module.prop']
@@ -100,6 +121,14 @@ for line in files['src/overlay/build.sha256'].decode().splitlines():
     assert name in manifest and hashlib.sha256(files[name]).hexdigest() == digest, name
 assert 'scripts/picture.sh' in manifest
 assert 'scripts/chroma.sh' in manifest
+root = Path(__file__).resolve().parents[1]
+guides = {p.relative_to(root).as_posix() for p in (root / 'docs').rglob('*.md') if p.is_file()}
+# Build instructions still live at the ZIP root for offline users.
+guides.remove('docs/BUILDING.md')
+assert 'BUILDING.md' in manifest
+assert guides == {name for name in files if name.startswith('docs/')}, 'package Markdown guides only'
+assert guides <= manifest.keys(), guides - manifest.keys()
+assert not any(name.startswith('site/') for name in files)
 assert 'docs/CHROMA-INTERFACE.md' in manifest
 assert b'pm list packages' not in files['scripts/chroma.sh']
 assert b'chmod 222 "$node"' in files['scripts/chroma.sh']
@@ -177,6 +206,8 @@ main = Path(sys.argv[1])
 companion = main.with_name(main.name.replace('firetv-av-v', 'firetv-av-native-pcm-v'))
 with zipfile.ZipFile(companion) as archive:
     extra = {name: archive.read(name) for name in archive.namelist()}
+check_installer(extra)
+check_layout(extra, 'native-pcm')
 assert b'id=firetv_native_pcm\n' in extra['module.prop']
 version = re.compile(rb'^version=.*$', re.M)
 assert version.search(extra['module.prop']).group() == version.search(files['module.prop']).group()
@@ -189,7 +220,7 @@ payload = dict((name, digest) for digest, name in
 for name in ('zygisk/armeabi-v7a.so', 'post-fs-data.sh', 'module.prop', 'src/pcm-float/pcm_float.cpp'):
     assert payload[name] == hashlib.sha256(extra[name]).hexdigest(), name
 built = dict(reversed(line.split()) for line in extra['src/pcm-float/build.sha256'].decode().splitlines())
-assert built.pop('bin/libfiretvav_pcmfloat.so') == hashlib.sha256(extra['zygisk/armeabi-v7a.so']).hexdigest()
+assert 'zygisk/armeabi-v7a.so' in built
 for name, digest in built.items():
     assert hashlib.sha256(extra[name]).hexdigest() == digest, name
 print('PASS: Zygisk companion carries the pinned library, defaults to left and right and no handoff, needs Native-rate PCM on')

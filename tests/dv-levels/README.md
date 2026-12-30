@@ -37,7 +37,7 @@ picture, apart from level 6, which has its own option.
 
 The display has to take Dolby Vision, with the output at 2160p.
 
-1. Build the recorder like the other kernel helpers in `build-video.sh`, with
+1. Build the recorder like the other kernel helpers in `tools/build-video.sh`, with
    `M=/module-src/tests/dv-levels/recorder`, and name it `ftav_dvrec-ps7718.ko`. Copy it
    and the script:
 

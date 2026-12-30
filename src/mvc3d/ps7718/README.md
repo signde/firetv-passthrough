@@ -35,7 +35,7 @@ top of `mvc3d.h` and checked at load; on a mismatch the feature concerned stays 
 
 ## Build
 
-`build-video.sh` builds it with the FEL helpers, against the prepared PS7718 kbuild (`gazelle-fel-7718`).
+`tools/build-video.sh` builds it with the FEL helpers, against the prepared PS7718 kbuild (`gazelle-fel-7718`).
 
 It was developed against Amazon's FireTVCubeGen3 7.7.1.4 GPL source (`kernel/amlogic/pop1g/5.4/common` and its
 `prebuilts/clang/host/linux-x86/clang-r377782b`), configured from the device's `/proc/config.gz` (identical option

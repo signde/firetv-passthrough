@@ -3,7 +3,7 @@
 import argparse, hashlib, pathlib, subprocess, tempfile
 root=pathlib.Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser();p.add_argument('--android-jar',required=True);p.add_argument('--d8-jar',required=True);p.add_argument('--javac',default='javac');p.add_argument('--java',default='java');a=p.parse_args()
-source=root/'src/KaratAudioProfiles.java';dest=root/'bin/karat-audio-profiles.dex'
+source=root/'src/KaratAudioProfiles.java';dest=root/'modules/main/bin/karat-audio-profiles.dex'
 with tempfile.TemporaryDirectory() as temp:
  subprocess.run([a.javac,'-source','8','-target','8','-cp',a.android_jar,'-d',temp,str(source)],check=True)
  subprocess.run([a.java,'-cp',a.d8_jar,'com.android.tools.r8.D8','--min-api','30','--lib',a.android_jar,'--output',temp,str(pathlib.Path(temp)/'KaratAudioProfiles.class')],check=True)

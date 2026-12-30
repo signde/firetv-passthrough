@@ -1,4 +1,4 @@
 df74bb6e2ea52396bdb65f98ba5690818739d8e2eac28214aafd48902a7f102a  src/pcm-float/pcm_float.cpp
 5c64eb2b76e73dcf527c0986b9284085420c0ea2fffdb82d19c529852e4aacb3  src/pcm-float/zygisk.hpp
-5a792ac81cab974ec802e66a1c3f138c26125f0a41bef6109c7813af7f6f4f6a  bin/libfiretvav_pcmfloat.so
-17008d66ff3f54d1b3d5b0fdf8756ee482e278ab271a30d2c52f541feee80613  tools/build-pcm-float.sh
+5a792ac81cab974ec802e66a1c3f138c26125f0a41bef6109c7813af7f6f4f6a  modules/native-pcm/zygisk/armeabi-v7a.so
+39db46de8c07815aec6d490739259b12cdf1b473f8d39c9434ffb109b8ec897c  tools/build-pcm-float.sh

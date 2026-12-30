@@ -10,7 +10,7 @@ import time
 import unittest
 import xml.etree.ElementTree as ET
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]/'modules/main'
 # The parts of Android's USB audio list that the script changes, or must not.
 POLICY = '''<?xml version="1.0" encoding="UTF-8"?>
 <module name="usb" halVersion="2.0">
@@ -89,6 +89,7 @@ Stream volumes (device: index)
 EOF''',
     'media': '''[ "$*" = "volume --stream 3 --set $5" ] || exit 1
 [ ! -e "$TEST/fails" ] || exit 1
+echo "$5" >> "$TEST/attempts"
 [ ! -e "$TEST/ignored" ] || exit 0
 [ ! -e "$TEST/lost" ] || { echo > "$TEST/$(cat "$TEST/device")"; exit 0; }
 echo "$5" > "$TEST/$(cat "$TEST/device")"
@@ -457,7 +458,7 @@ class UsbDirect(unittest.TestCase):
         self.assertEqual(off(0, usb_headset=3, device=''), (['3'], [], None))
 
     def test_switching_off_turns_a_line_output_down_after_a_missing_level(self):
-        for misses in (0, 1):
+        for misses in (0, 1, 2):
             self.active(line=True)
             (self.module/'usb-volume-before').write_text(''.join(line + '\n' for line in self.BEFORE))
             (self.base/'sets').unlink(missing_ok=True)
@@ -468,6 +469,16 @@ class UsbDirect(unittest.TestCase):
             # Android saves the volume in use a moment after it is set: only then the saved ones are written.
             self.assertEqual(self.read('sleeps'), ['1'] * (misses + 1))
             (self.base/'sleeps').unlink()
+
+    def test_final_volume_check_never_writes_again(self):
+        self.active(line=True)
+        (self.module/'usb-volume-before').write_text(''.join(line + '\n' for line in self.BEFORE))
+        self.state(usb_headset=30, ignored=1)
+        self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0', code=1)
+        self.assertEqual(self.read('attempts'), ['15'] * 3)
+        self.assertEqual(len(self.read('reads')), 4)
+        self.assertEqual(self.read('usb_headset'), ['30'])
+        self.assertEqual(self.record(), self.BEFORE)
 
     def rebooted(self):
         """The next boot, with direct USB output off. $TEST/sets: only from then on."""

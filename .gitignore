@@ -7,7 +7,7 @@ dist/
 local/
 
 # Generated FEL payloads and kernel build products
-video/**/*.ko
+/modules/main/video/**/*.ko
 *.o
 *.ko
 *.mod
@@ -15,10 +15,14 @@ video/**/*.ko
 .*.cmd
 Module.symvers
 modules.order
-video/build-inputs.json
+/modules/main/video/build-inputs.json
 
 # Private APK signing material
 *.jks
 *.keystore
 *.password
 /src/overlay/node_modules/
+
+# Local documentation preview
+/site/
+/.venv-docs/

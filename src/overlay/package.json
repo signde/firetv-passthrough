@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild monitor.js --bundle --platform=browser --target=es2020 --outfile=../../bin/ssm-audio.js"
+    "build": "esbuild monitor.js --bundle --platform=browser --target=es2020 --outfile=../../modules/main/bin/ssm-audio.js"
   },
   "dependencies": {
     "frida-java-bridge": "7.0.13",
