@@ -146,7 +146,7 @@ static struct dvfel_sc2 {
 	bool closing;
 	unsigned int drain_checks;
 	bool bl_detached;
-	u64 el_retired;
+	u64 el_retired, el_display_clears;
 	struct vframe_provider_s prov;
 
 	struct vframe_s *bl_vf;		/* last base layer frame paired */
@@ -315,6 +315,19 @@ static struct vframe_s *el_vframe_get(struct dma_buf *db, bool *v4l_ref)
 /* (g.lock held) the entry goes back to the decoder: release in process context */
 static void ent_release_locked(struct el_ent *e)
 {
+	struct vframe_s **cur = (void *)0xffffffc011b5fc80UL;
+
+	/*
+	 * On player death the last put can arrive after fixes_stop(). The
+	 * stock multi-mode path then skips updating cur_dispbuf2 and can
+	 * reuse this EL as the next SDR video's primary canvas. Detach it
+	 * before returning the buffer, on both real puts and retirement.
+	 * VSYNC can publish a newer frame independently of g.lock.
+	 */
+	if (e->state == EL_OUT && READ_ONCE(*cur) == e->vf &&
+	    cmpxchg(cur, e->vf, NULL) == e->vf)
+		g.el_display_clears++;
+
 	e->state = EL_RELEASE;
 	schedule_work(&g.rel_work);
 }
@@ -328,7 +341,6 @@ static bool retire_stopped_frames(void)
  atomic_t *unreg=(void *)0xffffffc011b5fc30UL;
  atomic_t *inirq=(void *)0xffffffc011b5fc3cUL;
  spinlock_t *dvlock=(void *)0xffffffc011b99aecUL;
- struct vframe_s **cur=(void *)0xffffffc011b5fc80UL;
  unsigned long flags;int tries,i,id,j,retired=0;
  if(!READ_ONCE(g.bl_detached) || READ_ONCE(g.active) ||
     read_dv_reg(0x48c0)!=0 || ((read_dv_reg(0x1a71)>>4)&3)!=3)
@@ -346,7 +358,6 @@ static bool retire_stopped_frames(void)
    struct vframe_s **pair=(void *)(0xffffffc011ba4048UL+id*0x188+0x58+j*16);
    if(READ_ONCE(pair[1])==e->vf){WRITE_ONCE(pair[1],NULL);WRITE_ONCE(pair[0],NULL);}
   }
-  if(READ_ONCE(*cur)==e->vf)WRITE_ONCE(*cur,NULL);
   ent_release_locked(e);retired++;g.el_retired++;
  }
  spin_unlock(&g.lock);
@@ -1082,6 +1093,7 @@ static int stats_show(struct seq_file *m, void *v)
 	seq_printf(m,"fixes session %d composer %d receiver %lu peek %lu canvas %lu register %lu el %u half %u\n",fix_session,composer,fixed_receiver,fixed_peek,fixed_canvas,fixed_register,READ_ONCE(*(u8 *)EL_FLAGS_ADDR),READ_ONCE(*(u8 *)(EL_FLAGS_ADDR+1)));
 	seq_printf(m,"draining %d checks %u vd2_writes %lu vd2_changed %d\n",g.closing,g.drain_checks,vd2_route_writes,vd2_changed);
 	seq_printf(m,"bl_detached %d retired %llu\n",g.bl_detached,g.el_retired);
+	seq_printf(m, "el_display_clears %llu\n", g.el_display_clears);
 	seq_printf(m,"seek_wait_ms %u extended %llu\n",seek_wait_ms,g.seek_wait_extended);
  seq_printf(m,"coherent_bl_fallback %d writes %lu\n",coherent_bl_fallback,fallback_mode_writes);
  seq_printf(m,"fallback_precommit %d writes %lu\n",fallback_precommit,fallback_precommit_writes);
