@@ -1,6 +1,6 @@
 # Maintainer build notes
 
-`tools/build-video.sh` rebuilds the FEL and chroma helpers for all eleven Gazelle kernel profiles. `build.py` assembles both installable ZIPs and verifies that the
+`tools/build-video.sh` rebuilds the FEL and chroma helpers for all eleven Gazelle kernel profiles. `build.py` assembles the Fire TV AV and native PCM companion ZIPs and verifies that the
 video sources and generated payloads still match. Run both after a video change.
 
 For both ZIPs, `build.py` embeds the SHA-256 hashes of `payload.sha256` and the
@@ -11,6 +11,8 @@ exclude `config.sh` so users can change settings after installation.
 ## Repository layout
 
 Run build commands from the repository root. `modules/main/` holds the main module and `modules/native-pcm/` holds the optional Zygisk companion. Each directory becomes the root of its own ZIP. The build adds shared sources, tools and documentation from the repository and converts paths in bundled checksum files to their locations in the ZIP.
+
+The separate HDCP helper lives in `hdcp-guard/` at the repository root. `build.py` skips it entirely. Neither Fire TV AV ZIP includes the helper.
 
 After upgrading from the previous layout, run `tools/build-video.sh` once to regenerate the kernel helpers and their input manifest.
 
