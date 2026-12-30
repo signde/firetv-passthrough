@@ -16,7 +16,7 @@ Download the module ZIPs from [Releases](https://github.com/signde/firetv-passth
 
 | File | Who needs it |
 | --- | --- |
-| `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm-over-hdmi) for float stereo and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
+| `firetv-av-v*.zip` | Everyone. Install this in Magisk on either supported device. On Cube 3 it includes the Fire TV AV app, FEL support on compatible firmware, [native-rate PCM](#native-rate-pcm) for float stereo, [direct USB DAC output](#direct-usb-dac-output) and the [Developer Tools audio overlay](#developer-tools-audio-overlay). |
 | `firetv-av-native-pcm-v*.zip` | Optional on Cube 3 only. Install alongside the matching main module for 16-bit stereo or mono from supported [AudioTrack and OpenSL ES apps](#zygisk-companion-for-audiotrack-and-opensl-es-apps). Requires Zygisk. |
 
 For audio passthrough, Dolby Vision FEL or the [4K chroma settings](#4k-chroma-settings), the main ZIP is all you need.
@@ -270,15 +270,16 @@ If Fire OS does not finish starting with the option on, unplug the Cube and plug
 it in again. The module then leaves the decoder hidden, and the app shows
 **Could not start**.
 
-## Native-rate PCM over HDMI
+## Native-rate PCM
 
 On Cube 3, this option lets compatible players send PCM at the sample rate
 they give Fire OS. A player that sends 44.1 kHz float stereo can keep 44.1 kHz
 over HDMI. If the player already resampled the track, Fire TV AV cannot recover
 the original rate. Dolby and DTS bitstream passthrough work with this option off.
+A [USB DAC](#direct-usb-dac-output) can get its audio the same way.
 
-Native-rate PCM is **off by default**. In **Fire TV AV**, turn on **Native-rate PCM
-over HDMI** and reboot. Wait about a minute before starting playback. If you
+Native-rate PCM is **off by default**. In **Fire TV AV**, turn on **Native-rate PCM**
+and reboot. Wait about a minute before starting playback. If you
 also want the [Zygisk companion](#zygisk-companion-for-audiotrack-and-opensl-es-apps), install
 it and enable Zygisk before that reboot.
 
@@ -303,7 +304,7 @@ and 7.1 PCM tracks already use this output with the setting off.
 Android’s mixer normally plays 16-bit stereo at 48 kHz and copies mono to left
 and right. To keep the source rate for those tracks in apps that use Java
 `AudioTrack` or OpenSL ES, install `firetv-av-native-pcm-v*.zip` from the same release as
-the main module. Turn on **Zygisk** in Magisk and **Native-rate PCM over HDMI**
+the main module. Turn on **Zygisk** in Magisk and **Native-rate PCM**
 in Fire TV AV, then reboot. Zygisk is a system-wide Magisk setting. If you
 leave it off, Magisk skips the companion and Fire TV AV still runs.
 
@@ -348,8 +349,8 @@ the output yourself, force-stop the paused player. A change of picture mode or a
 reconnect, such as turning on the receiver, frees it too.
 
 Turn on **Release when needed** in Fire TV AV if you often switch from Wholphin Music,
-Spotify, VLC or VRT MAX to another player. The switch appears when **Native-rate PCM
-over HDMI** is on. It requires the matching Zygisk companion. Reboot after changing it.
+Spotify, VLC or VRT MAX to another player. The switch appears when **Native-rate PCM**
+is on. It requires the matching Zygisk companion. Reboot after changing it.
 
 A paused player keeps the output until another app needs it. If it gives up the output,
 it can skip up to about a quarter of a second when you resume playback. That’s why
@@ -385,6 +386,162 @@ plays through the mixer and tries again the next time it resumes.
 - 5.1 and 7.1 PCM tracks, AAudio streams, Fire OS's own media player and tracks for
   an output device the app chose itself don't give the output up. AAudio streams do
   ask for it.
+
+### Direct USB DAC output
+
+> **Community-supported.** This option is tested and maintained by community members who
+> use a USB DAC, not by the module's maintainer. If something doesn't work, open an issue
+> with the DAC's name and the module log.
+
+Fire OS plays everything to a USB DAC through Android’s mixer, at one rate for all
+apps: 96 kHz with the DAC tested here. With **Direct USB DAC output** on, stereo music
+and films go to the DAC at the rate the app plays them, from 44.1 to 192 kHz, without
+the mixer. It works for any app that uses `AudioTrack` or OpenSL ES, and needs Cube 3
+firmware **PS7718.5826N**. On other builds the switch is unavailable.
+
+1. Install the [Zygisk companion](#zygisk-companion-for-audiotrack-and-opensl-es-apps)
+   too. Apps send 16-bit or float audio, and the direct output takes neither: the companion
+   opens those tracks as 32-bit. Without it, only the few tracks an app itself sends as 24-
+   or 32-bit go direct, and Fire TV AV says so.
+2. In Fire TV AV, turn on **Native-rate PCM**, then **Direct USB DAC output** below it.
+3. Reboot and wait about a minute before starting playback.
+
+A DAC without 32-bit gets those tracks in the best format it has: 24-bit or 16-bit. With
+16-bit music that only leaves out added zeros, so the samples stay the same.
+
+If the DAC doesn't take a track's rate, the track plays through the mixer, as before. So
+does multichannel PCM, mixed down to the DAC's channels. HDMI is not affected.
+
+**USB DAC volume control** is on by default:
+
+- The remote's volume buttons change the level of the DAC, for every app. The volume
+  starts low, at 4 of 30, when you turn this on. After that the Cube remembers it, also
+  when you unplug the DAC. At 30 of 30 the samples reach the DAC unchanged.
+- While the DAC is in use, the buttons leave the volume of your display or receiver
+  alone. When you unplug it they control that again. The remote learns of the change at
+  its first press after that, or after a reboot, and needs a few seconds. Until then the
+  buttons still change the display's volume too.
+- Some USB-C headphone adapters report an empty jack. Fire OS sends sound to those only
+  while something is plugged into the jack, and the volume buttons follow that.
+- Fire OS turns headphones on USB down to 4 of 30 after every start, and with an Amazon
+  account from Europe it doesn't let them go higher. Both are switched off, so take care
+  with headphones.
+
+Turn **USB DAC volume control** off for a **line output**: everything plays at full level,
+for an amplifier with its own volume control. Turn the amplifier down first, and
+**don't use headphones**. The remote then controls your display or receiver as usual.
+The first time, the level goes up only once direct output works, about a minute after the
+reboot. After that it stays at full level, also while the Cube starts.
+
+Neither setting touches the volume or mute inside the DAC. Both changes take a reboot,
+and updates keep them. When you turn direct USB output off, or disable or remove the module
+in Magisk, Android's volume for a USB DAC goes back to what it was before. A DAC in use is
+only turned down then: if it was louder before, it is again after the reboot. Fire TV AV
+records that volume before it changes anything. If it can't, or if Android doesn't save the
+low volume, the setting and both volumes stay as they were.
+
+From a computer, run one of these and reboot. They take care of the volume too, which a
+change in `config.sh` by hand doesn't do before the reboot:
+
+```sh
+# Turn on direct USB DAC output (native-rate PCM must be on too), or off (default)
+adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh on'"
+adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh off'"
+
+# Line output: always at full level, not for headphones
+adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh line'"
+
+# Volume control with the remote (default). Starts low
+adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh volume'"
+```
+
+Good to know:
+
+- The DAC gets what the app sends: at 30 of 30, or as line output, every sample is the
+  same. That goes for compressed music too, once the app has decoded it. What the app does
+  before that isn't changed: Amazon Music resamples songs to 96 or 192 kHz itself.
+- While a track plays direct, it has the DAC to itself: other sounds, such as menu
+  clicks, are silent. They are back when it pauses or ends.
+- An app that starts playing in the first minute or so after a reboot uses the mixer, and
+  stays there until it opens a new audio output. Amazon Music keeps the same one for all
+  songs, so close the app and open it again.
+- A DAC can connect in USB 1.1 mode when you plug it in, where it may offer 16-bit at
+  44.1 and 48 kHz only. Music at those rates still goes direct, as 16-bit. Higher rates go
+  through the mixer: plug the DAC in again, firmly.
+- Don't plug in an E-MU 0404 USB in the first minute or so after a reboot. Some DACs
+  can't take many questions right after they are plugged in, and the wait for that (see
+  below) isn't active yet. Sound then stops until you unplug the DAC, and direct output
+  stays off until the next reboot.
+- To keep the remote from changing the display's volume, Fire TV AV tells Fire OS's
+  equipment control that a hearing aid is connected. Fire OS then handles the volume
+  buttons itself. Nothing else on this build uses that state, but Amazon's usage figures
+  may count a hearing aid. With volume control off this isn't done. If you use a real
+  Bluetooth hearing aid, its state is left alone: Fire TV AV only takes back its own.
+
+#### What it changes in Fire OS
+
+- Before Android starts, a copy of Fire OS's USB audio list with a direct output is
+  mounted over the original. Nothing on the system partition changes.
+- Fire OS's USB driver can't hand the DAC over from the mixer to a direct track: the
+  audio service hangs and restarts. The audio runtime does the handover, and gives a
+  direct track 100 ms of buffer instead of 10 ms, which caused short dropouts.
+- The driver also limits every track to 96 kHz, because its list of rates isn't sorted.
+  A direct track gets its own rate back if the DAC opens with it.
+- When you plug a DAC in, Android asks once for each output what it can do, and the
+  driver tries all of its rates each time. An E-MU 0404 USB stopped answering when the
+  direct output asked as well, and the audio service restarted over and over. The runtime
+  makes the direct output wait half a second first.
+- A 32-bit track opens in the DAC's best format if it has no 32-bit. The runtime makes the
+  samples fit, with dither where bits are lost.
+- The driver has no volume for a direct track. The runtime applies Android's, with
+  dither for 16- and 24-bit audio and 20 ms fades.
+- All of this checks the build and its exact files first, and stays off if they differ.
+
+#### USB playback tests
+
+On PS7718.5826N, with a MOONDROP Dawn Pro unless another DAC is named. What the USB driver
+sent to the DAC was recorded and compared with the source. The files for it are in
+[tests/usb-direct-playback](tests/usb-direct-playback/README.md).
+
+- 32-bit at 44.1, 88.2, 96, 176.4 and 192 kHz and 24-bit at 48 kHz: direct, at their own
+  rate, every sample the same at 30 of 30. As line output, checked with 32-bit at
+  44.1 kHz and 24-bit at 48 kHz, the same.
+- A 16-bit 44.1 kHz FLAC in Wholphin, with the companion: direct as 32-bit. As line
+  output it matched the file bit for bit. With volume control, every sample was the
+  file's times the volume, to the rounding of the last bit.
+- Volume steps from 4 to 29 of 30: -38 to -3 dB, exact, also at 192 kHz.
+- Tracks straight after a sound, during one, and paused with a sound meanwhile: all
+  whole, and the audio service kept running.
+- 90 seconds with a busy processor, 12 minutes of playback and a film in Wholphin with
+  stereo DTS: no dropouts, and the film was in sync.
+- A DAC made to refuse 192 kHz: the track played to its end through the mixer.
+- The DAC in USB 1.1 mode, with 16-bit only: 16-bit audio at 44.1 and 48 kHz direct, every
+  sample the same at 30 of 30, and an album in Wholphin direct at 44.1 kHz. 192 kHz played
+  through the mixer.
+- The DAC made to look as if it had 16- and 24-bit only: tracks up to 192 kHz direct as
+  24-bit, and what fits in 24 bits stayed the same.
+- Unplugging the DAC during stereo music on the direct output, and during a 7.1 film
+  through the mixer, moved the sound to HDMI without stopping playback. Plugging it in
+  brought the sound back at the volume it had, and the music back to the direct output.
+- Apps, on December 27, 2026: Spotify 1.134.2 direct at 44.1 kHz, 7 minutes without a
+  dropout, and YouTube direct at 48 kHz. Amazon Music direct at 192 kHz with HD on and at
+  96 kHz with HD off, also for a 44.1 kHz song. Only the rate and the path were checked
+  with these apps. The samples were compared with the tracks above, on the same path.
+- **Release when needed**, once: YouTube after a paused Spotify. YouTube's first track, a
+  second long, still went through the mixer. Spotify then let go, and the next was direct.
+- Amazon Music started 36 seconds after a reboot, before the audio runtime was ready: it
+  played through the mixer without a break. Closed and opened again, it was direct.
+- Turned off and rebooted: volume, volume buttons and the mixer were as Fire OS has them.
+  Turned on again: it started at 4 of 30.
+- Google's USB-C headphone adapter, 24-bit up to 48 kHz: 44.1 and 48 kHz direct as 24-bit,
+  every sample the same at 30 of 30, and 192 kHz through the mixer. With an empty jack the
+  sound and the volume buttons stayed with the TV, and changed over with a cable in it.
+- A DAC with a C-Media chip, USB 1.1, 16-bit at 44.1 and 48 kHz: both direct, every sample
+  the same at 30 of 30, and an album in Wholphin direct at 44.1 kHz.
+- A minute of sleep during a song in Wholphin, with the Google adapter: it stopped
+  cleanly, and was direct again after waking up.
+- E-MU 0404 USB, 24-bit up to 192 kHz: plugged in without a crash since the direct output
+  waits, once. Nothing was played on it.
 
 ### Mono movie tracks
 
@@ -665,7 +822,7 @@ themselves or to Dolby audio and Dolby Vision FEL.
    version. Your saved choices carry over. If you already use the PCM companion,
    install the matching companion update too.
 3. Reboot and wait about a minute before starting playback.
-4. On Cube 3, follow the [native-rate PCM instructions](#native-rate-pcm-over-hdmi)
+4. On Cube 3, follow the [native-rate PCM instructions](#native-rate-pcm)
    if you want to enable that feature.
 
 If you use the separate Dolby, DTS, or video modules, the installer disables them.

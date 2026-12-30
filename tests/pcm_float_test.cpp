@@ -101,21 +101,21 @@ int failures = 0;
         }                                                                    \
     } while (0)
 
-// AudioTrack::set: records each call, fails a float open when floatFails, and, as Android 9's does, a negative
-// notificationFrames without the fast flag.
+// AudioTrack::set: records each call, fails a float open when floatFails and a 32-bit one when int32Fails, and, as
+// Android 9's does, a negative notificationFrames without the fast flag.
 struct SetCall {
     uint32_t format, channelMask, flags;
     void *cbf;
     int32_t notificationFrames;
 };
 std::vector<SetCall> setCalls;
-bool floatFails = false;
+bool floatFails = false, int32Fails = false;
 int fakeSet(void *, int, uint32_t, uint32_t format, uint32_t channelMask, size_t, uint32_t flags, void *cbf, void *,
             int32_t notificationFrames, void *const *, bool, int, int, const void *, uint32_t, int,
             const audio_attributes_t *, bool, float, int) {
     setCalls.push_back({format, channelMask, flags, cbf, notificationFrames});
     if (notificationFrames < 0 && !(flags & 0x4)) return -22;
-    return floatFails && format == kFormatPcmFloat ? -22 : 0;
+    return (floatFails && format == kFormatPcmFloat) || (int32Fails && format == kFormatPcm32) ? -22 : 0;
 }
 
 // Fire OS's AudioTrack constructor: calls set() through libaudioclient's own PLT, which the library hooks (twice
@@ -160,7 +160,7 @@ uint32_t fakeDevices(int) { return devices; }
 
 void resetFakes() {
     setCalls.clear();
-    floatFails = false;
+    floatFails = int32Fails = usbDirect = false;
     written.clear();
     writeSizes.clear();
     takes = 0;
@@ -226,6 +226,150 @@ void testConversion() {
     forget(&a);
     forget(&b);
     forget(&c);
+}
+
+std::vector<int32_t> ints() {
+    std::vector<int32_t> out(written.size() / sizeof(int32_t));
+    memcpy(out.data(), written.data(), out.size() * sizeof(int32_t));
+    return out;
+}
+
+constexpr uint32_t kUsbHeadset = 0x4000000, kUsbDevice = 0x4000;
+
+void testUsbConversion() {
+    puts("USB DAC: each kind of track opens as 32-bit stereo, exactly");
+    origDevicesForStream = fakeDevices;
+    auto usbTrack = [](void *track, uint32_t rate, uint32_t format, uint32_t mask, Kind kind, uint32_t device) {
+        resetFakes();
+        usbDirect = true;
+        devices = device;
+        CHECK(openTrack(track, rate, format, mask) == 0 && kindOf(track) == kind);
+        CHECK(setCalls.size() == 1 && setCalls[0].format == kFormatPcm32);
+        CHECK(setCalls[0].channelMask == kChannelOutStereo && setCalls[0].flags == 0);
+    };
+    char track;
+    // Every 16-bit sample is the top half of the 32-bit one.
+    usbTrack(&track, 44100, kFormatPcm16, kChannelOutStereo, kStereo16Usb, kUsbHeadset);
+    std::vector<int16_t> all(65536);
+    for (int i = 0; i < 65536; i++) all[i] = static_cast<int16_t>(i - 32768);
+    CHECK(hookedWrite(&track, all.data(), all.size() * 2, true) == static_cast<ssize_t>(all.size() * 2));
+    std::vector<int32_t> out = ints();
+    bool exact = out.size() == all.size();
+    for (size_t i = 0; exact && i < all.size(); i++) exact = out[i] == all[i] * 65536 && (out[i] >> 16) == all[i];
+    CHECK(exact);
+
+    // Above 48 kHz too: the direct output takes no 16-bit.
+    for (uint32_t rate : {88200u, 96000u, 176400u, 192000u}) {
+        usbTrack(&track, rate, kFormatPcm16, kChannelOutStereo, kStereo16Usb, kUsbHeadset);
+        CHECK(hookedWrite(&track, all.data(), 8, true) == 8 && ints().size() == 4 && ints()[3] == all[3] * 65536);
+    }
+
+    usbTrack(&track, 48000, kFormatPcm16, kChannelOutMono, kMono16Usb, kUsbDevice);
+    int16_t mono[] = {123, -456, -32768};
+    CHECK(hookedWrite(&track, mono, sizeof(mono), true) == sizeof(mono));
+    out = ints();
+    CHECK(out.size() == 6);
+    for (size_t i = 0; i < out.size(); i++) CHECK(out[i] == mono[i / 2] * 65536);
+
+    // Float: every 24-bit sample is exact, more than full scale is cut to it, and what is no number is silence.
+    usbTrack(&track, 96000, kFormatPcmFloat, kChannelOutStereo, kStereoFloatUsb, kUsbHeadset);
+    std::vector<float> samples;
+    std::vector<int32_t> expected;
+    auto add = [&](float sample, int32_t value) {
+        samples.push_back(sample);
+        expected.push_back(value);
+    };
+    for (int32_t v = -8388608; v < 8388608; v += 4097) add(static_cast<float>(v) / 8388608.0f, v * 256);
+    add(8388607 / 8388608.0f, 8388607 * 256);
+    add(1.0f, INT32_MAX);
+    add(1.5f, INT32_MAX);
+    add(-1.5f, INT32_MIN);
+    add(__builtin_inff(), INT32_MAX);
+    add(-__builtin_inff(), INT32_MIN);
+    add(__builtin_nanf(""), 0);
+    add(-0.0f, 0);
+    add(1.0f / 2147483648.0f, 1);
+    if (samples.size() % 2) add(0.5f, 1 << 30);
+    size_t bytes = samples.size() * sizeof(float);
+    CHECK(hookedWrite(&track, samples.data(), bytes, true) == static_cast<ssize_t>(bytes));
+    CHECK(ints() == expected);
+
+    usbTrack(&track, 192000, kFormatPcmFloat, kChannelOutMono, kMonoFloatUsb, kUsbHeadset);
+    float monoFloat[] = {0.25f, -0.5f, 0.1f};
+    CHECK(hookedWrite(&track, monoFloat, sizeof(monoFloat), true) == sizeof(monoFloat));
+    out = ints();
+    CHECK(out.size() == 6 && out[0] == 1 << 29 && out[1] == out[0] && out[2] == -(1 << 30) && out[3] == out[2] &&
+          out[4] / 2147483648.0 == static_cast<double>(0.1f) && out[5] == out[4]);
+
+    // Partial writes count the app's frames of 8 bytes, and a part frame is not written.
+    usbTrack(&track, 48000, kFormatPcmFloat, kChannelOutStereo, kStereoFloatUsb, kUsbHeadset);
+    takes = 5 * 8;
+    CHECK(hookedWrite(&track, samples.data(), 9 * 8 + 7, false) == 5 * 8);
+    CHECK(writeSizes.size() == 1 && writeSizes[0] == 9 * 8);
+    forget(&track);
+}
+
+void testUsbLeftAlone() {
+    puts("USB DAC: only with direct USB output on, only while music goes there, and only what qualifies");
+    origDevicesForStream = fakeDevices;
+    char track;
+    auto openedAs = [&track](bool on, uint32_t device, uint32_t rate, uint32_t format, uint32_t mask) {
+        resetFakes();
+        usbDirect = on;
+        devices = device;
+        CHECK(openTrack(&track, rate, format, mask) == 0 && setCalls.size() == 1);
+        return setCalls[0].format;
+    };
+    // With it off, or to HDMI, Bluetooth or a USB accessory: as before.
+    CHECK(openedAs(false, kUsbHeadset, 44100, kFormatPcm16, kChannelOutStereo) == kFormatPcmFloat);
+    CHECK(openedAs(false, kUsbHeadset, 44100, kFormatPcmFloat, kChannelOutStereo) == kFormatPcmFloat);
+    CHECK(kindOf(&track) == kNone);
+    for (uint32_t other : {kDeviceOutHdmi, 0x80u, 0x2000u}) {
+        CHECK(openedAs(true, other, 44100, kFormatPcm16, kChannelOutStereo) == kFormatPcmFloat);
+        CHECK(kindOf(&track) == kStereo16);
+        CHECK(openedAs(true, other, 44100, kFormatPcmFloat, kChannelOutStereo) == kFormatPcmFloat);
+        CHECK(kindOf(&track) == kNone);  // an app's float stereo is not touched
+        CHECK(openedAs(true, other, 96000, kFormatPcm16, kChannelOutStereo) == kFormatPcm16);
+        CHECK(kindOf(&track) == kNone);  // nor is 16-bit above 48 kHz
+    }
+    CHECK(openedAs(false, kUsbHeadset, 96000, kFormatPcm16, kChannelOutStereo) == kFormatPcm16);
+    // 5.1, odd rates and what the DAC takes as it is.
+    CHECK(openedAs(true, kUsbHeadset, 48000, kFormatPcmFloat, kChannelOut5Point1) == kFormatPcmFloat);
+    CHECK(openedAs(true, kUsbHeadset, 32000, kFormatPcmFloat, kChannelOutStereo) == kFormatPcmFloat);
+    CHECK(openedAs(true, kUsbHeadset, 32000, kFormatPcm16, kChannelOutStereo) == kFormatPcm16);
+    CHECK(openedAs(true, kUsbHeadset, 48000, kFormatPcm32, kChannelOutStereo) == kFormatPcm32);
+    CHECK(kindOf(&track) == kNone);
+    // The hi-res path off.
+    resetFakes();
+    usbDirect = true;
+    devices = kUsbHeadset;
+    property = "0";
+    CHECK(openTrack(&track, 44100, kFormatPcm16, kChannelOutStereo) == 0 && setCalls[0].format == kFormatPcm16);
+    // So Amazon Music, which Fire OS lets on that path without it, stays in the mixer until the audio runtime is ready.
+    resetFakes();
+    usbDirect = true;
+    devices = kUsbHeadset;
+    property = "0";
+    CHECK(openTrack(&track, 96000, kFormatPcm16, kChannelOutStereo) == 0 && setCalls[0].format == kFormatPcm16);
+    CHECK(kindOf(&track) == kNone);
+    // A mono movie never goes to a center channel the DAC doesn't have.
+    resetFakes();
+    usbDirect = monoCenter = true;
+    devices = kUsbHeadset;
+    CHECK(openTrack(&track, 48000, kFormatPcm16, kChannelOutMono, kContentMovie) == 0 && kindOf(&track) == kMono16Usb);
+    // The 32-bit track can't be opened: as the app asked.
+    resetFakes();
+    usbDirect = int32Fails = true;
+    devices = kUsbHeadset;
+    CHECK(openTrack(&track, 44100, kFormatPcm16, kChannelOutStereo) == 0 && setCalls.size() == 2);
+    CHECK(setCalls[0].format == kFormatPcm32 && setCalls[1].format == kFormatPcm16 && kindOf(&track) == kNone);
+    // Where music goes can't be asked: as before.
+    resetFakes();
+    usbDirect = true;
+    origDevicesForStream = nullptr;
+    CHECK(openTrack(&track, 44100, kFormatPcm16, kChannelOutStereo) == 0 && kindOf(&track) == kStereo16);
+    origDevicesForStream = fakeDevices;
+    forget(&track);
 }
 
 void testFallback() {
@@ -432,6 +576,63 @@ void testOpenSl() {
     CHECK(pull(&c, 1, 24) == 24);
     out = floats();
     CHECK(out[2] == 100 / 32768.0f && out[0] == 0 && out[1] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0);
+}
+
+void testOpenSlUsb() {
+    puts("OpenSL ES: to a USB DAC a player's track opens as 32-bit, and its callback's buffers are converted exactly");
+    origDevicesForStream = fakeDevices;
+    char track;
+    auto usb = [] {
+        resetFakes();
+        usbDirect = true;
+        devices = kUsbHeadset;
+    };
+    usb();
+    openSles(&track, 44100, kFormatPcm16, kChannelOutStereo);
+    CHECK(setCalls.size() == 1 &&
+          opened(setCalls[0], kFormatPcm32, kChannelOutStereo, 0, convertingCallback<kStereo16Usb>));
+    std::vector<int16_t> pcm(2 * 480);
+    for (size_t i = 0; i < pcm.size(); i++) pcm[i] = static_cast<int16_t>(i * 7919);
+    setSource(pcm);
+    CHECK(pull(&track, 480, 8) == 480 * 8 && lastAsked == 480 * 4);
+    std::vector<int32_t> out = ints();
+    bool exact = out.size() == pcm.size();
+    for (size_t i = 0; exact && i < out.size(); i++) exact = out[i] == pcm[i] * 65536;
+    CHECK(exact);
+
+    // Float stereo: twice the bytes per frame, also in the largest callback.
+    usb();
+    openSles(&track, 48000, kFormatPcmFloat, kChannelOutStereo);
+    CHECK(opened(setCalls[0], kFormatPcm32, kChannelOutStereo, 0, convertingCallback<kStereoFloatUsb>));
+    std::vector<float> samples(2 * (kChunkFrames + 100));
+    for (size_t i = 0; i < samples.size(); i++) samples[i] = (static_cast<int>(i * 7919 % 65536) - 32768) / 32768.0f;
+    setSource(samples);
+    // On a new thread, whose buffer has to be made large enough for it.
+    std::thread([&track] {
+        CHECK(pull(&track, kChunkFrames + 100, 8) == kChunkFrames * 8 && lastAsked == kChunkFrames * 8);
+    }).join();
+    out = ints();
+    exact = true;
+    for (size_t i = 0; exact && i < 2 * kChunkFrames; i++) exact = out[i] / 2147483648.0 == samples[i];
+    CHECK(exact);
+
+    for (uint32_t format : {kFormatPcm16, kFormatPcmFloat}) {
+        usb();
+        openSles(&track, 48000, format, kChannelOutMono);
+        CHECK(opened(setCalls[0], kFormatPcm32, kChannelOutStereo, 0,
+                     format == kFormatPcm16 ? convertingCallback<kMono16Usb> : convertingCallback<kMonoFloatUsb>));
+        if (format == kFormatPcm16)
+            setSource(std::vector<int16_t>{8192, -16384});
+        else
+            setSource(std::vector<float>{0.25f, -0.5f});
+        CHECK(pull(&track, 2, 8) == 2 * 8);
+        CHECK((ints() == std::vector<int32_t>{1 << 29, 1 << 29, -(1 << 30), -(1 << 30)}));
+    }
+    // It can't be opened: as libwilhelm asked.
+    usb();
+    int32Fails = true;
+    openSles(&track, 44100, kFormatPcm16, kChannelOutStereo);
+    CHECK(setCalls.size() == 2 && opened(setCalls[1], kFormatPcm16, kChannelOutStereo, 0x104, slesApp));
 }
 
 void testOpenSlLeftAlone() {
@@ -791,6 +992,28 @@ void testTakeBackLater() {
     devices = kDeviceOutHdmi;
     hookedStart(&track);
     CHECK(track.active && track.output == hiResOutput && track.rebuilds == 3 && givenUp == 0);
+    close(track);
+}
+
+void testTakeBackOnUsb() {
+    puts("a track goes back to a USB DAC's hi-res output only with direct USB output on");
+    resetFakes();
+    usbDirect = true;
+    devices = kUsbHeadset;
+    FakeTrack track;
+    open(track);
+    CHECK(kindOf(&track) == kStereo16Usb && held(track));
+    hookedStart(&track);
+    pauseTrack(track);
+    giveUpHiRes();
+    CHECK(track.output == kMixer && givenUp == 1);
+    usbDirect = false;
+    hookedStart(&track);
+    CHECK(track.output == kMixer && track.rebuilds == 1 && givenUp == 1);
+    pauseTrack(track);
+    usbDirect = true;
+    hookedStart(&track);
+    CHECK(track.active && track.output == hiResOutput && track.rebuilds == 2 && givenUp == 0);
     close(track);
 }
 
@@ -1275,7 +1498,7 @@ char moduleDir[] = "/tmp/pcm-float-XXXXXX";
 void runModule(const char *config) {
     companionAsked = 0;
     hooked.clear();
-    handoff = monoCenter = false;
+    handoff = monoCenter = usbDirect = false;
     FILE *file = fopen((std::string(moduleDir) + "/config.sh").c_str(), "w");
     CHECK(file != nullptr && fputs(config, file) >= 0 && fclose(file) == 0);
     JNINativeInterface functions = {};
@@ -1339,6 +1562,18 @@ void testSettings() {
     for (const char *symbol : {kStartSymbol, kStopSymbol, kFlushSymbol}) CHECK(times(symbol) == 2);
     CHECK(times(kCheckSymbol) == 1 && hooked.size() == conversion.size() + 7);
     CHECK(!canGiveUp);  // Android's own functions aren't here
+    // Direct USB output: the marker the module's post-fs-data.sh leaves at boot.
+    CHECK(!usbDirect);
+    if (shared != nullptr) munmap(shared, kSharedSize);
+    shared = nullptr;
+    std::string marker = std::string(moduleDir) + "/usb-direct";
+    int made = ::open(marker.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    CHECK(made >= 0 && ::close(made) == 0);
+    runModule("");
+    CHECK(usbDirect && !handoff);
+    unlink(marker.c_str());
+    runModule("");
+    CHECK(!usbDirect);
     if (shared != nullptr) munmap(shared, kSharedSize);
     shared = nullptr;
     // The config.sh the module ships.
@@ -1412,10 +1647,13 @@ int main() {
     if (pthread_key_create(&scratchKey, freeScratch) != 0 || pthread_key_create(&slesKey, nullptr) != 0) return 2;
     // Without the shared page, all of this runs as it does when the companion process can't be reached.
     testConversion();
+    testUsbConversion();
+    testUsbLeftAlone();
     testFallback();
     testThreadBuffers();
     testPartialWrites();
     testOpenSl();
+    testOpenSlUsb();
     testOpenSlLeftAlone();
     testOpenSlThreadBuffers();
     CHECK(holderOf(nullptr) == &holders[0] && !watching);
@@ -1431,6 +1669,7 @@ int main() {
     testUnplayedWithAudio();
     testGiveUpWhilePlaying();
     testTakeBackLater();
+    testTakeBackOnUsb();
     testWritesAfterGivingUp();
     testWritesBeforePlaying();
     testWritesThatTakeNothing();

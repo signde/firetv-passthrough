@@ -36,7 +36,7 @@ class Unified(unittest.TestCase):
         self.utility.chmod(0o755)
         for name in ('customize.sh', 'service.sh', 'module.prop', 'scripts/legacy.sh',
                      'scripts/patch_karat_aparam.sh', 'scripts/set-mvc.sh', 'scripts/settings-event.sh',
-                     'action.sh', 'config.sh'):
+                     'scripts/usb-direct.sh', 'action.sh', 'config.sh'):
             dest = self.module/name
             dest.parent.mkdir(exist_ok=True)
             dest.write_bytes((ROOT/name).read_bytes())
@@ -108,7 +108,7 @@ flock() { return 0; }
         defaults = cfg.read_text()
         old = self.adb/'modules/firetv_passthrough'
         old.mkdir(parents=True)
-        switches = [line for line in defaults.splitlines() if line.startswith(('ENABLE_', 'HIDE_', 'DISABLE_'))]
+        switches = [line for line in defaults.splitlines() if line.startswith(('ENABLE_', 'HIDE_', 'DISABLE_', 'USB_'))]
         self.assertIn('HIDE_REMOTE_PROMPT=0', switches)
         expected = defaults
         previous = []
@@ -120,6 +120,12 @@ flock() { return 0; }
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(cfg.read_text(), expected)
+        # So is that the volume of a USB DAC has started low, what it was before, and that the remote was told of it.
+        for name, text in (('usb-volume', ''), ('usb-volume-before', 'volume_music_usb_headset=15\n'), ('usb-remote', '')):
+            self.assertFalse((self.module/name).exists())
+            (old/name).write_text(text)
+            self.assertEqual(self.install().returncode, 0)
+            self.assertEqual((self.module/name).read_text(), text)
 
     def test_unfinished_unpacking_aborts(self):
         # abort lets Magisk remove the copy. A shell that only stops leaves it for the next boot.
@@ -210,11 +216,48 @@ flock() { return 0; }
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.module/'resetprop-called').exists())
 
-    def native_pcm(self, script, device='gazelle', setting=1, prop=None):
+    def test_direct_usb_output_starts_early_and_its_volume_later(self):
+        # Before the MVC part, which ends the script when it is off, and only its own failure is logged.
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        (self.module/'config.sh').write_text('ENABLE_MVC3D=0\n')
+        script = self.module/'scripts/usb-direct.sh'
+        for code, logged in ((0, ''), (1, '-t FireTVAV Could not turn on direct USB output\n')):
+            (self.base/'usb-start').unlink(missing_ok=True)
+            script.write_text(f'usb_direct_start() {{ echo "$1" >> "{self.base}/usb-start"; return {code}; }}\n'
+                              f'usb_direct_companion() {{ echo companion >> "{self.base}/usb-start"; }}\n')
+            result = self.run_shell('log() { echo "$*"; }\n. "$MODPATH/post-fs-data.sh"')
+            self.assertEqual((result.returncode, result.stdout), (0, logged), result.stderr)
+            # The companion learns of it after that, also if it failed.
+            self.assertEqual((self.base/'usb-start').read_text().split(), [str(self.module), 'companion'])
+        # With the module's other workers, and it ends with them.
+        script.write_text('usb_volume_run() { trap \'touch "$MODDIR/usb.exit"\' EXIT; trap "exit 0" TERM; touch "$1/usb.start"\n'
+                          'while :; do sleep 0.05; done; }\n')
+        (self.module/'video').mkdir()
+        for name in ('video/service.sh', 'scripts/settings-watch.sh'):
+            (self.module/name).write_text(':\n')
+        # The two audio workers wait for it here, instead of for each other.
+        for worker in ('dolby', 'dts'):
+            (self.module/f'scripts/{worker}-service.sh').write_text(
+                'i=0; while [ ! -f "$MODDIR/usb.start" ] && [ $i -lt 100 ]; do i=$((i+1)); sleep 0.05; done\n')
+        self.hash_payload()
+        result = self.service()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.module/'usb.start').exists())
+        for _ in range(100):
+            if (self.module/'usb.exit').exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue((self.module/'usb.exit').exists())
+
+    def native_pcm(self, script, device='gazelle', setting=1, prop=None, usb=False):
         """Runs script after scripts/native-rate-pcm.sh, with highresaudio.enable kept in a file (None: absent).
 
-        resetprop changes nothing and fails while the file $FAIL exists."""
-        (self.module/'scripts/native-rate-pcm.sh').write_bytes((ROOT/'scripts/native-rate-pcm.sh').read_bytes())
+        resetprop changes nothing and fails while the file $FAIL exists. usb: direct USB output is on since boot."""
+        text = (ROOT/'scripts/native-rate-pcm.sh').read_text()
+        policy = '/vendor/etc/usb_audio_policy_configuration.xml'
+        self.assertEqual(text.count(policy), 1)
+        (self.module/'scripts/native-rate-pcm.sh').write_text(text.replace(policy, str(self.base/'usb-policy')))
+        (self.base/'usb-policy').write_text('<mixPort name="usb_device direct"/>' if usb else '<mixPort name="usb_device output"/>')
         (self.module/'config.sh').write_text(f'ENABLE_FEL=1\nENABLE_NATIVE_RATE_PCM={setting}\n')
         state = self.base/'state'
         shutil.rmtree(state, ignore_errors=True)
@@ -277,6 +320,17 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             out, prop, calls = self.native_pcm(guard + ready, device=device, setting=setting)
             self.assertEqual((out, prop, calls), ('', None, ''), (device, setting))
 
+    def test_native_rate_pcm_with_direct_usb_only_after_both_guards(self):
+        usb = 'native_pcm_event "$M" "$S" \'{"kind":"usb-direct-guard-installed","time":1,"volume":true}\'\n'
+        skipped = 'native_pcm_event "$M" "$S" \'{"kind":"usb-direct-guard-skipped","reason":"x"}\'\n'
+        for script, on in ((self.GUARD + self.READY, False), (usb + self.READY, False),
+                           (self.GUARD + skipped + self.READY, False), (self.GUARD + usb + self.READY, True)):
+            out, prop, calls = self.native_pcm(script, usb=True)
+            self.assertIn('Native-rate PCM on' if on else 'stays off', out)
+            self.assertEqual((prop, calls), ('1', '-n highresaudio.enable 1\n') if on else (None, ''))
+        # Without direct USB output HDMI needs only its own guard.
+        self.assertEqual(self.native_pcm(self.GUARD + skipped + self.READY)[1], '1')
+
     def test_native_rate_pcm_puts_back_the_value_it_found(self):
         script = self.GUARD + self.READY + 'native_pcm_stop "$S"\n[ -f "$S/native-pcm" ] || echo cleared\n'
         for before in ('0', 'false', 'true', ''):
@@ -312,13 +366,17 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
 
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
-               helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable'):
+               helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable',
+               usb='none', before=None, unreadable=''):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
         helper named by which (hdr10 or dvblack), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair. levels: the Dolby Vision levels helper, the same way; self.levels has its
-        pairs. lines: lines of config.sh. vc1: what scripts/vc1.sh reports; self.vc1 has its pair."""
+        pairs. lines: lines of config.sh. vc1: what scripts/vc1.sh reports; self.vc1 has its pair. usb: whether the
+        USB drivers are known ones (known), and direct output is on since boot (on, line: as a line output); self.usb has
+        the pairs for it and its volume, self.usb_volume what was saved for it. before: the saved volumes of a USB DAC
+        before the module's first change. unreadable: Android's settings can't be read."""
         setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
@@ -346,6 +404,16 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             self.assertEqual(len(re.findall(rf'(?m)^{key}=.*$', config)), 1, key)
             config = re.sub(rf'(?m)^{key}=.*$', line, config)
         (ftav/'config.sh').write_text(config)
+        policy = {'on': '"usb_device direct"', 'line': '"usb_device direct"<!-- line output -->'}.get(usb, '')
+        (base/'usb-policy').write_text(f'<mixPort name={policy}/>')
+        direct = (ROOT/'scripts/usb-direct.sh').read_text()
+        self.assertEqual(direct.count('USB_POLICY=/vendor/etc/usb_audio_policy_configuration.xml\n'), 1)
+        (ftav/'scripts/usb-direct.sh').write_text(direct.replace(
+            'USB_POLICY=/vendor/etc/usb_audio_policy_configuration.xml', f'USB_POLICY={base}/usb-policy') +
+            f'usb_direct_known() {{ [ {usb} = known ]; }}\n')
+        (ftav/'usb-volume').touch()
+        if before is not None:
+            (ftav/'usb-volume-before').write_text(before)
         (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
         (ftav/'video/verify-device.sh').write_text(
             'verify_video_device() { return 1; }\n' if helper is None and levels is None else
@@ -403,18 +471,26 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                             'echo "Result: Bundle[{value=12345678-1234-1234-1234-123456789abc:$COMMAND}]" ;; '
                             '*"--method result"*) echo "$9" > "$BASE/result" ;; esac'),
                 ('busybox', 'exit 0'),
+                ('settings', '''case "$1" in
+    get) [ -z "$UNREADABLE" ] || exit 0
+        cat "$BASE/$3" 2>/dev/null || echo null; exit 0 ;;
+    put) echo "$4" > "$BASE/$3" ;;
+    delete) echo null > "$BASE/$3" ;;
+esac
+echo "$*" >> "$BASE/settings"'''),
+                ('dumpsys', 'echo "- STREAM_MUSIC:"; echo "   Devices: hdmi"'), ('am', ':'),
                 ('magisk', f'echo value={zygisk}')):
             (stubs/name).write_text('#!/bin/sh\n' + body + '\n')
             (stubs/name).chmod(0o755)
         run = subprocess.run(['sh', str(ftav/'scripts/settings-event.sh'), 'x', 'x', 'module-request'],
                              env={**os.environ, 'PATH': f'{stubs}:{os.environ["PATH"]}', 'BASE': str(base),
-                                  'COMMAND': command}, capture_output=True, text=True, timeout=10)
+                                  'COMMAND': command, 'UNREADABLE': unreadable}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
-        # The app reads 22 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 24 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
-        # its menu and subtitle options, cropped video, level 6, VC-1.
-        self.assertEqual(len(fields), 45)
+        # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output and its volume control.
+        self.assertEqual(len(fields), 49)
         self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
         if which == 'dvblack':
             self.helper, other = other, self.helper
@@ -423,6 +499,9 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.state = ','.join(fields)
         self.vc1 = tuple(fields[43:45])
         self.vc1_failed = (ftav/'vc1/failed').exists()
+        self.usb = (tuple(fields[45:47]), tuple(fields[47:49]))
+        self.usb_volume = (base/'settings').read_text().splitlines() if (base/'settings').exists() else None
+        self.assertEqual((ftav/'usb-volume').exists(), self.usb_volume is None)
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
         self.handoff = tuple(fields[19:21])
         self.assertEqual(fields[21:23], {'overlay1': ['1', 'starting'], 'overlay0': ['0', 'off']}.get(
@@ -545,6 +624,52 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         # Without the companion there is no mono setting to change.
         result, fields, _, _ = self.bridge('mono1', setting=1)
         self.assertEqual((result, fields[2:]), ('failed', ('0', 'none')))
+
+    def test_settings_bridge_direct_usb(self):
+        low = [f'put system volume_music_usb_{kind} 4' for kind in ('headset', 'device')]
+        before = 'volume_music_usb_headset=12\nvolume_music_usb_device=null\n'
+        back = ['put system volume_music_usb_headset 12', 'delete system volume_music_usb_device']
+        on, line = 'ENABLE_USB_DIRECT=1', 'USB_VOLUME_CONTROL=0'
+        ready = dict(setting=1, prop='1', runtime=('ready', 'hires-guard', 'usb-guard'), companion=True,
+                     companion_files=('active', 'usb-direct'))
+        cases = (  # request, options: saved and status of direct output and of its volume control, saved volume
+            ('status', dict(), (('0', 'unavailable'), ('1', 'unavailable')), None),
+            ('status', dict(usb='known'), (('0', '0'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on'), (('1', '1'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on, line), usb='line'), (('1', '1'), ('0', '0')), None),
+            ('status', dict(ready, lines=(on,), usb='on', runtime=('ready',)), (('1', 'noguard'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', runtime=()), (('1', 'starting'), ('1', '1')), None),
+            # The runtime has ended for good: its files are still there, but the hi-res path is off.
+            ('status', dict(ready, lines=(on,), usb='on', prop=''), (('1', '0'), ('1', '1')), None),
+            # Without the companion, one that is off, or one from before direct USB output, most tracks use the mixer.
+            ('status', dict(ready, lines=(on,), usb='on', companion=False), (('1', 'nocompanion'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', zygisk=0), (('1', 'nocompanion'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', companion_files=('active',)), (('1', 'nocompanion'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', companion_files=('usb-direct',)), (('1', 'nocompanion'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', companion_files=('active', 'usb-direct', 'disable')),
+             (('1', 'nocompanion'), ('1', '1')), None),
+            ('status', dict(ready, lines=(on,), usb='on', handoff=None), (('1', '1'), ('1', '1')), None),
+            # Each is as before until the next boot, which starts with the saved volume: low, or as it was before.
+            ('usb1', dict(ready, usb='known'), (('1', '0'), ('1', '1')), low),
+            ('usb1', dict(ready, lines=(line,), usb='known'), (('1', '0'), ('0', '0')), low),
+            ('usb0', dict(ready, lines=(on, line), usb='line', before=before), (('0', '1'), ('0', '0')), back),
+            ('usb0', dict(ready, lines=(on, line), usb='line'), (('0', '1'), ('0', '0')), None),
+            ('usbvol0', dict(ready, lines=(on,), usb='on', before=before), (('1', '1'), ('0', '1')), low),
+            ('usbvol1', dict(ready, lines=(on, line), usb='line'), (('1', '1'), ('1', '0')), low),
+            ('pcm0', dict(ready, lines=(on, line), usb='line', before=before), (('1', '1'), ('0', '0')), back),
+            ('pcm1', dict(lines=(on, line), usb='known'), (('1', '0'), ('0', '0')), low),
+            ('pcm1', dict(usb='known'), (('0', '0'), ('1', '1')), None),
+        )
+        for command, options, usb, saved in cases:
+            result, _, _, _ = self.bridge(command, **options)
+            self.assertEqual((result, self.usb, self.usb_volume), ('ok', usb, saved), (command, options))
+        # If the volumes can't be recorded, nothing changes, and the app shows the setting as it was.
+        for command, options, usb in (('usb1', dict(ready, usb='known'), (('0', '0'), ('1', '1'))),
+                                      ('usbvol0', dict(ready, lines=(on,), usb='on'), (('1', '1'), ('1', '1'))),
+                                      ('pcm1', dict(lines=(on,), usb='known'), (('1', '0'), ('1', '1')))):
+            result, _, module, _ = self.bridge(command, unreadable='1', **options)
+            self.assertEqual((result, self.usb, self.usb_volume), ('failed', usb, None), command)
+            self.assertIn(f'ENABLE_NATIVE_RATE_PCM={0 if command == "pcm1" else 1}\n', module)
 
     def test_settings_bridge_hires_handoff(self):
         on = dict(setting=1, prop='1', companion=True, companion_files=('active',))
