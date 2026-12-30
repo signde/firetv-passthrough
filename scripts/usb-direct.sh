@@ -150,46 +150,58 @@ usb_volume_keep() {
     printf '%s\n' "$before" > "$1/usb-volume-before.new" && mv -f "$1/usb-volume-before.new" "$1/usb-volume-before"
 }
 
-# Puts them back, checked by reading them. The record stays: they are put back again at the next boot, in case they
-# change until then. $1: the module folder.
+# Puts them back, checked by reading them. The record goes then: a change after that is the user's, and the next boot has
+# to leave it. If it failed, the record is there to try again. $1: the module folder.
 usb_volume_restore() {
     usb_remote "$1" 0
     [ -f "$1/usb-volume-before" ] || return 0
     rm -f "$1/usb-volume"
+    failed=0
     usb_volume_device
     if [ -n "$device" ]; then
-        # Android saves the volume in use itself, a moment after a change.
+        # The volume in use is only turned down here, as from a line output's. If it was higher before, it is again after
+        # the next boot. Android saves it itself, a moment after a change.
         level=$(sed -n "s/^volume_music_$device=\([0-9]*\)\$/\1/p" "$1/usb-volume-before")
-        media volume --stream 3 --set "${level:-$USB_VOLUME_START}" </dev/null >/dev/null 2>&1
-        sleep 1
+        level=${level:-$USB_VOLUME_START}
+        now=$(usb_volume_now)
+        if [ "${now:-99}" -gt "$level" ]; then
+            media volume --stream 3 --set "$level" </dev/null >/dev/null 2>&1
+            sleep 1
+            usb_volume_device
+            now=$(usb_volume_now)
+            [ -z "$device" ] || [ "${now:-99}" -le "$level" ] || failed=1
+        fi
     fi
-    usb_volumes_write "$(cat "$1/usb-volume-before")"
-}
-
-# The same for the last time. Only then the record goes; if it failed, it is there to try again.
-usb_volume_finish() {
-    if usb_volume_restore "$1"; then
+    if usb_volumes_write "$(cat "$1/usb-volume-before")" && [ "$failed" = 0 ]; then
         rm -f "$1/usb-volume-before"
     else
         log -t FireTVAV "Could not put back the volume of a USB DAC; kept its record to try again"
+        return 1
     fi
 }
 
 # When native-rate PCM, direct USB output or its volume control has been switched in config.sh. The next boot then has
 # the right volume before the first sound: low, or what it was before. A line output goes to the top only once it is one.
 # On a Fire OS build without direct output nothing changes. $1: the module folder. If the low volume can't be saved for
-# both kinds of DAC, both go back to what they were just before, and usb-volume stays as it was.
+# both kinds of DAC, both go back to what they were just before, and usb-volume stays as it was. A record made for this
+# goes too then.
 usb_volume_switched() {
     if ! usb_direct_wanted "$1" || ! { usb_direct_active || usb_direct_known "$USB_POLICY"; }; then
         usb_volume_restore "$1"
         return
     fi
-    usb_volume_keep "$1" && last=$(usb_volumes_read) || return 1
+    last=$(usb_volumes_read) || return 1
+    [ -f "$1/usb-volume-before" ] && new=0 || new=1
+    usb_volume_keep "$1" || return 1
     if usb_volumes_write "$(printf '%s\n' "$last" | sed "s/=.*/=$USB_VOLUME_START/")"; then
         rm -f "$1/usb-volume"
         return
     fi
-    usb_volumes_write "$last" || log -t FireTVAV "Could not put back the volume of a USB DAC after a failed change"
+    if ! usb_volumes_write "$last"; then
+        log -t FireTVAV "Could not put back the volume of a USB DAC after a failed change"
+    elif [ "$new" = 1 ]; then
+        rm -f "$1/usb-volume-before"
+    fi
     return 1
 }
 
@@ -293,7 +305,7 @@ usb_volume_run() {
         # Switched off, or a Fire OS it isn't made for: nothing of it stays.
         [ -f "$1/usb-volume-before" ] || return 0
         usb_boot_wait
-        usb_volume_finish "$1"
+        usb_volume_restore "$1"
         return
     fi
     events=/dev/firetv_usb_volume tab=$(printf '\t')
@@ -326,7 +338,7 @@ usb_volume_run() {
                 # The audio runtime is ready, with or without its guard.
                 n*"$tab"ready) usb_volume_settle "$1" ;;
                 # The module disabled or removed in Magisk, which starts nothing of it at the next boot; or not after all.
-                n*"$tab"disable|n*"$tab"remove) usb_volume_finish "$1" ;;
+                n*"$tab"disable|n*"$tab"remove) usb_volume_restore "$1" ;;
                 d*"$tab"disable|d*"$tab"remove) usb_volume_switched "$1"; usb_volume_settle "$1" ;;
             esac
         done

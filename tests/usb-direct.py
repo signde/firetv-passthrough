@@ -88,7 +88,8 @@ EOF''',
 [ ! -e "$TEST/lost" ] || { echo > "$TEST/$(cat "$TEST/device")"; exit 0; }
 echo "$5" > "$TEST/$(cat "$TEST/device")"
 echo "$5" > "$TEST/volume_music_$(cat "$TEST/device")"
-echo "$5" >> "$TEST/sets"''',
+echo "$5" >> "$TEST/sets"
+[ ! -e "$TEST/gone" ] || echo hdmi > "$TEST/device"''',
     'logcat': 'echo "$*" >> "$TEST/logcat"; exec cat "$TEST/changes"',
     'busybox': '[ "$*" = "inotifyd - $TEST/dev/snd:nd $TEST/module:nd $TEST/runtime:n" ] || exit 1; exec cat "$TEST/plugged"',
     'sleep': 'echo "$1" >> "$TEST/sleeps"; exec /bin/sleep 0.02',
@@ -331,6 +332,7 @@ class UsbDirect(unittest.TestCase):
                 self.config()
                 self.shell('usb_volume_switched "$1"; usb_volume_check "$1"', code=1 if device == 'hdmi' else 0)
                 (self.base/'sets').unlink(missing_ok=True)
+                self.state(**{device: 30})
                 if isinstance(options, dict):
                     self.config(**options)
                 else:
@@ -339,11 +341,11 @@ class UsbDirect(unittest.TestCase):
                 self.assertEqual(self.saved(), ['15', 'null'], (options, device))
                 # Android itself saves the volume that is in use, so that is set first.
                 self.assertEqual((self.read('sets'), self.read('told'), self.started()), (sets, ['0'], False))
-                self.assertEqual(self.record(), self.BEFORE, 'for the next boot')
-                # Until then nothing here changes the volume any more.
+                self.assertIsNone(self.record())
+                # Nothing here changes the volume any more.
                 self.shell('usb_volume_check "$1"', code=1)
                 self.assertEqual(self.saved(), ['15', 'null'])
-                for name in ('disable', 'remove', 'usb-volume-before'):
+                for name in ('disable', 'remove'):
                     (self.module/name).unlink(missing_ok=True)
 
     def test_never_switched_on_nothing_to_put_back(self):
@@ -416,13 +418,91 @@ class UsbDirect(unittest.TestCase):
         self.assertEqual(self.read('log'), [])
 
     def test_a_failed_start_keeps_a_volume_from_after_the_record(self):
-        # Switched off, turned down since, and on again before a reboot: not back to the louder one in the record.
-        self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1; usb_direct_set "$1" ENABLE_USB_DIRECT 0')
-        self.assertEqual((self.saved(), self.record()), (['15', 'null'], self.BEFORE))
+        # Switched off, turned down since, and on again before a reboot: not back to a louder one from before, also if
+        # there is still a record of that.
+        self.config(usb=0)
+        (self.module/'usb-volume-before').write_text(''.join(line + '\n' for line in self.BEFORE))
         for way in ('half', 'stuck'):
             self.state(volume_music_usb_headset=9, volume_music_usb_device=7, **{way: 1})
             self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1', code=1)
             self.assertEqual((self.saved(), self.shell('usb_setting "$1" ENABLE_USB_DIRECT')), (['9', '7'], '0'))
+            self.assertEqual(self.record(), self.BEFORE)
+            (self.base/way).unlink()
+
+    def rebooted(self):
+        """The next boot, with direct USB output off. $TEST/sets: only from then on."""
+        self.policy.write_text(POLICY)
+        (self.base/'sets').unlink(missing_ok=True)
+        self.shell('usb_volume_run "$1"')
+
+    def test_a_failed_first_start_leaves_nothing_for_the_next_boot(self):
+        for way in ('half', 'stuck'):
+            for device in ('hdmi', 'usb_headset'):
+                self.config(usb=0)
+                self.state(device=device, usb_headset=30, volume_music_usb_headset=30, volume_music_usb_device=17, **{way: 1})
+                self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1', code=1)
+                self.assertEqual((self.saved(), self.record()), (['30', '17'], None), (way, device))
+                (self.base/way).unlink()
+                # The user turns it down, and that stays, as if direct output had never been tried.
+                self.state(usb_headset=3, volume_music_usb_headset=3, volume_music_usb_device=6)
+                self.rebooted()
+                self.assertEqual((self.saved(), self.read('usb_headset'), self.read('sets')), (['3', '6'], ['3'], []))
+
+    def test_a_failed_start_keeps_the_record_if_it_is_still_needed(self):
+        # The first volume stays low: it has to be put back at the next boot.
+        self.config(usb=0)
+        self.state(device='hdmi', half=1, sticky=1, volume_music_usb_headset=11, volume_music_usb_device=17)
+        self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1', code=1)
+        before = ['volume_music_usb_headset=11', 'volume_music_usb_device=17']
+        self.assertEqual((self.saved(), self.record()), (['4', '17'], before))
+        # One from before stays too, also after another try that leaves the volumes as they are.
+        (self.base/'sticky').unlink()
+        self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1', code=1)
+        self.assertEqual((self.saved(), self.record()), (['4', '17'], before))
+        (self.base/'half').unlink()
+        self.rebooted()
+        self.assertEqual((self.saved(), self.record()), (['11', '17'], None))
+
+    def test_a_volume_changed_after_switching_off_stays(self):
+        for line in (False, True):
+            for device in ('hdmi', 'usb_headset'):
+                self.config(usb=0)
+                self.state(device=device, usb_headset=30, volume_music_usb_headset=30, volume_music_usb_device=17)
+                self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1')
+                self.active(line)
+                self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0')
+                self.assertEqual((self.saved(), self.record()), (['30', '17'], None), (line, device))
+                self.state(usb_headset=3, volume_music_usb_headset=3, volume_music_usb_device=6)
+                # On again before a reboot: it is these that are recorded.
+                self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 1')
+                self.assertEqual(self.record(), ['volume_music_usb_headset=3', 'volume_music_usb_device=6'])
+                self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0')
+                self.rebooted()
+                self.assertEqual((self.saved(), self.read('usb_headset'), self.read('sets')), (['3', '6'], ['3'], []))
+
+    def test_switching_off_only_turns_a_dac_in_use_down(self):
+        for now, level, sets in ((30, '15', ['15']), (4, '4', []), (15, '15', []), ('', '15', ['15'])):
+            self.config()
+            self.shell('usb_volume_switched "$1"')
+            (self.base/'sets').unlink(missing_ok=True)
+            self.state(usb_headset=now)
+            self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0')
+            self.assertEqual((self.read('usb_headset'), self.read('sets'), self.saved()), ([level], sets, ['15', 'null']))
+        # Unplugged in that moment: the saved volumes are what counts.
+        self.config()
+        self.shell('usb_volume_switched "$1"')
+        self.state(usb_headset=30, gone=1)
+        self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0')
+        self.assertEqual((self.saved(), self.record()), (['15', 'null'], None))
+        (self.base/'gone').unlink()
+        self.state(device='usb_headset')
+        # It stays too loud, or doesn't say: the record is there to put it back at the next boot.
+        for way in ('ignored', 'fails', 'lost'):
+            self.config()
+            self.shell('usb_volume_switched "$1"')
+            self.state(usb_headset=30, **{way: 1})
+            self.shell('usb_direct_set "$1" ENABLE_USB_DIRECT 0', code=1)
+            self.assertEqual((self.shell('usb_setting "$1" ENABLE_USB_DIRECT'), self.record()), ('0', self.BEFORE))
             (self.base/way).unlink()
 
     def test_ignored_changes_do_not_switch_it_on(self):
@@ -455,13 +535,13 @@ class UsbDirect(unittest.TestCase):
         self.config(usb=0)
         self.state(stuck=1, device='hdmi')
         self.shell('usb_volume_switched "$1"', code=1)
-        for command in ('usb_volume_finish', 'usb_volume_run'):  # and at the next boot
-            self.shell(f'{command} "$1"')
+        for command in ('usb_volume_restore', 'usb_volume_run'):  # and at the next boot
             self.assertEqual((self.saved(), self.record()), (['4', '4'], self.BEFORE))
-        self.assertEqual(self.read('log'), ['-t FireTVAV Could not put back the volume of a USB DAC; kept its record to try again'] * 2)
+            self.shell(f'{command} "$1"', code=1)
+        self.assertEqual(self.read('log'), ['-t FireTVAV Could not put back the volume of a USB DAC; kept its record to try again'] * 3)
         (self.base/'stuck').unlink()
         self.shell('usb_volume_run "$1"')
-        self.assertEqual((self.saved(), self.record(), len(self.read('log'))), (['15', 'null'], None, 2))
+        self.assertEqual((self.saved(), self.record(), len(self.read('log'))), (['15', 'null'], None, 3))
 
     def test_a_boot_without_direct_output_puts_the_volumes_back(self):
         """Switched off in config.sh by hand, or the first boot of a Fire OS that it isn't made for."""
@@ -491,7 +571,8 @@ class UsbDirect(unittest.TestCase):
                                                               f'USB_VOLUME_CONTROL={control}']))
             self.assertEqual(self.saved(), saved, word)
         self.assertEqual(run('x', 2)[0], 'usb-direct.sh on|off|line|volume')
-        self.state(stuck=1, device='hdmi', volume_music_usb_headset=4)
+        run('on')
+        self.state(stuck=1, device='hdmi')
         self.assertEqual(run('off', 1)[0], 'Could not change it.')
         # Read by the other scripts, it does nothing by itself.
         self.assertEqual(self.shell(':'), '')
@@ -624,7 +705,7 @@ class UsbDirect(unittest.TestCase):
                 self.state(device=device)
                 self.shell('usb_volume_check "$1"', code=code)
                 self.shell('usb_remote "$1" 0')
-        for command in ('usb_volume_restore "$1"', 'usb_volume_switched "$1"', 'usb_volume_finish "$1"'):
+        for command in ('usb_volume_restore "$1"', 'usb_volume_switched "$1"'):
             self.config(usb=0)
             self.shell(command)
         self.assertEqual((self.read('told'), self.read('tells'), self.ours()), (['1'], [], False))
