@@ -66,6 +66,11 @@ are under src/fel. They build against Amazon's matching Gazelle Linux 5.4.125
 source, configuration and symbol versions. No stock kernel image or proprietary
 Dolby binary is bundled.
 
+## HDCP helper module
+
+The kernel module `hdcp-guard/src/hdcp_guard.c` is licensed under GPL-2.0-only. It ships only in the separate
+module built from `hdcp-guard/`, together with its source and the license text.
+
 ## Cube 3 audio and video controls
 
 Thanks to [en6ads](https://xdaforums.com/posts/90854014/) for identifying and testing the picture filter controls.

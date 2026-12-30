@@ -121,6 +121,10 @@ Use JDK 17. Set `FTAV_KEYSTORE`, `FTAV_KEY_ALIAS`, and `FTAV_PASSWORD_FILE` for
 your signing key, then run `tools/build-settings.sh`. The script verifies the APK
 and updates its source and payload hashes. Use the same signing key for upgrades.
 
+## HDCP helper module
+
+`hdcp-guard/` is a separate Magisk module. `build.py` does not build or include it. See [its README](hdcp-guard/README.md#build).
+
 ## Developer Tools audio overlay
 
 Run `tools/build-overlay.sh` with Node.js and npm to install the locked

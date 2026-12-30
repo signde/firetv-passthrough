@@ -1,0 +1,6 @@
+id=firetv_hdcp_guard
+name=Local video when HDCP fails (Cube 3)
+version=0.1.0-experimental
+versionCode=1
+author=Fire TV AV contributors
+description=EXPERIMENTAL, community-supported. Fire OS PS7718.5826N only. When HDCP fails, keeps picture and sound for unprotected playback in Kodi FEL and Wholphin FEL. The output is then unencrypted. Protected video stays blanked. Disabling it here works at once. After enabling it, press Action or reboot.
