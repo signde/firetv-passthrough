@@ -12,9 +12,10 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
+. "$MODDIR/scripts/usb-direct.sh"
 . "$MODDIR/video/verify-device.sh"
 . "$MODDIR/scripts/picture.sh"
 pq_init
@@ -110,7 +111,15 @@ case "$command" in
     wvc?) sed -i "s/^ENABLE_VC1_DECODER=.*/ENABLE_VC1_DECODER=${command#wvc}/" "$MODDIR/config.sh" &&
         rm -f "$MODDIR/vc1/failed" || result=failed ;;
     ac4?) sed -i "s/^HIDE_AC4_DECODER=.*/HIDE_AC4_DECODER=${command#ac4}/" "$MODDIR/config.sh" || result=failed ;;
-    pcm?) sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed ;;
+    pcm?)
+        # Direct USB output goes on and off with it.
+        if [ "${ENABLE_USB_DIRECT:-0}" = 1 ]; then
+            usb_direct_set "$MODDIR" ENABLE_NATIVE_RATE_PCM "${command#pcm}" || result=failed
+        else
+            sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed
+        fi ;;
+    usb?) usb_direct_set "$MODDIR" ENABLE_USB_DIRECT "${command#usb}" || result=failed ;;
+    usbvol?) usb_direct_set "$MODDIR" USB_VOLUME_CONTROL "${command#usbvol}" || result=failed ;;
     mono?)
         # The mono setting belongs to the Zygisk companion module.
         if [ -f "$companion/config.sh" ]; then
@@ -252,4 +261,12 @@ state="$state,${ENABLE_DV_LEVEL5_CROPPED:-1},$option,${ENABLE_DV_LEVEL6:-0},$opt
 vc1=unavailable
 if [ "$(getprop ro.product.device)" = gazelle ]; then vc1=$(sh "$MODDIR/scripts/vc1.sh" "$MODDIR" status); fi
 state="$state,${ENABLE_VC1_DECODER:-0},$vc1"
+# Direct USB output and its volume control, as they are since the last boot. nocompanion: on, but without a companion that
+# opens apps' tracks for it, so almost everything still goes through Android's mixer.
+usb=$(usb_direct_status "$MODDIR" /dev/firetv_dtshd)
+direct=${usb%,*}
+if [ "$direct" = 1 ] && { [ ! -f "$companion/usb-direct" ] || { [ "$native" != enabled ] && [ "$native" != outdated ]; }; }; then
+    direct=nocompanion
+fi
+state="$state,${ENABLE_USB_DIRECT:-0},$direct,${USB_VOLUME_CONTROL:-1},${usb#*,}"
 /system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null

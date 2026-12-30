@@ -90,7 +90,7 @@ while enabled; do
     [ "$(pidof "$AUDIO_SERVICE")" = "$pid" ] || continue
     echo "$signature" > "$STATE/attached"
     rm -f "$STATE/ready" "$STATE/fatal" "$STATE/truehd-baseline" "$STATE/expected-dolby" "$STATE/ac4-refresh" \
-        "$STATE/hires-guard"
+        "$STATE/hires-guard" "$STATE/usb-guard"
     log "Verified $FIRMWARE_PROFILE; using $AUDIO_AGENT for $AUDIO_SERVICE."
     status "ATTACHING pid=$pid profile=$FIRMWARE_PROFILE"
     FIFO="$STATE/events.fifo"

@@ -36,6 +36,13 @@ retainGazelleBypass(hal, hooks, () => armed && !closing, event);
 correctGazelleDspReference(hal, hooks, () => armed && !closing, event);
 correctGazelleTruehd(hal, hooks, () => armed && !closing, event);
 guardGazelleHiresPorts(hal, hooks, () => armed && !closing, event);
+{
+  // Fire OS's USB audio list has a direct output if that was on at boot, and says so for a line output.
+  let list='';
+  try {list=File.readAllText('/vendor/etc/usb_audio_policy_configuration.xml');}catch(e){event('usb-direct-guard-skipped',{reason:String(e)});}
+  if(list.includes('name="usb_device direct"'))
+    guardGazelleUsbDirect(hooks, () => armed && !closing, event, !list.includes('<!-- line output -->'));
+}
 const activeIecStreams = installDolbyIecPosition(hal, hooks, event);
 function aligned(input,n) {
   if(n<10)return false;
