@@ -120,8 +120,8 @@ flock() { return 0; }
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(cfg.read_text(), expected)
-        # So is that the volume of a USB DAC has started low, and what it was before.
-        for name, text in (('usb-volume', ''), ('usb-volume-before', 'volume_music_usb_headset=15\n')):
+        # So is that the volume of a USB DAC has started low, what it was before, and that the remote was told of it.
+        for name, text in (('usb-volume', ''), ('usb-volume-before', 'volume_music_usb_headset=15\n'), ('usb-remote', '')):
             self.assertFalse((self.module/name).exists())
             (old/name).write_text(text)
             self.assertEqual(self.install().returncode, 0)
@@ -202,10 +202,13 @@ flock() { return 0; }
         (self.module/'config.sh').write_text('ENABLE_MVC3D=0\n')
         script = self.module/'scripts/usb-direct.sh'
         for code, logged in ((0, ''), (1, '-t FireTVAV Could not turn on direct USB output\n')):
-            script.write_text(f'usb_direct_start() {{ echo "$1" > "{self.base}/usb-start"; return {code}; }}\n')
+            (self.base/'usb-start').unlink(missing_ok=True)
+            script.write_text(f'usb_direct_start() {{ echo "$1" >> "{self.base}/usb-start"; return {code}; }}\n'
+                              f'usb_direct_companion() {{ echo companion >> "{self.base}/usb-start"; }}\n')
             result = self.run_shell('log() { echo "$*"; }\n. "$MODPATH/post-fs-data.sh"')
             self.assertEqual((result.returncode, result.stdout), (0, logged), result.stderr)
-            self.assertEqual((self.base/'usb-start').read_text().strip(), str(self.module))
+            # The companion learns of it after that, also if it failed.
+            self.assertEqual((self.base/'usb-start').read_text().split(), [str(self.module), 'companion'])
         # With the module's other workers, and it ends with them.
         script.write_text('usb_volume_run() { trap \'touch "$MODDIR/usb.exit"\' EXIT; trap "exit 0" TERM; touch "$1/usb.start"\n'
                           'while :; do sleep 0.05; done; }\n')
@@ -344,7 +347,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
                helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable',
-               usb='none', before=None):
+               usb='none', before=None, unreadable=''):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
@@ -353,7 +356,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         pairs. lines: lines of config.sh. vc1: what scripts/vc1.sh reports; self.vc1 has its pair. usb: whether the
         USB drivers are known ones (known), and direct output is on since boot (on, line: as a line output); self.usb has
         the pairs for it and its volume, self.usb_volume what was saved for it. before: the saved volumes of a USB DAC
-        before the module's first change."""
+        before the module's first change. unreadable: Android's settings can't be read."""
         setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
@@ -449,7 +452,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                             '*"--method result"*) echo "$9" > "$BASE/result" ;; esac'),
                 ('busybox', 'exit 0'),
                 ('settings', '''case "$1" in
-    get) cat "$BASE/$3" 2>/dev/null || echo null; exit 0 ;;
+    get) [ -z "$UNREADABLE" ] || exit 0
+        cat "$BASE/$3" 2>/dev/null || echo null; exit 0 ;;
     put) echo "$4" > "$BASE/$3" ;;
     delete) echo null > "$BASE/$3" ;;
 esac
@@ -460,7 +464,7 @@ echo "$*" >> "$BASE/settings"'''),
             (stubs/name).chmod(0o755)
         run = subprocess.run(['sh', str(ftav/'scripts/settings-event.sh'), 'x', 'x', 'module-request'],
                              env={**os.environ, 'PATH': f'{stubs}:{os.environ["PATH"]}', 'BASE': str(base),
-                                  'COMMAND': command}, capture_output=True, text=True, timeout=10)
+                                  'COMMAND': command, 'UNREADABLE': unreadable}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
         # The app reads 24 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
@@ -639,6 +643,13 @@ echo "$*" >> "$BASE/settings"'''),
         for command, options, usb, saved in cases:
             result, _, _, _ = self.bridge(command, **options)
             self.assertEqual((result, self.usb, self.usb_volume), ('ok', usb, saved), (command, options))
+        # If the volumes can't be recorded, nothing changes, and the app shows the setting as it was.
+        for command, options, usb in (('usb1', dict(ready, usb='known'), (('0', '0'), ('1', '1'))),
+                                      ('usbvol0', dict(ready, lines=(on,), usb='on'), (('1', '1'), ('1', '1'))),
+                                      ('pcm1', dict(lines=(on,), usb='known'), (('1', '0'), ('1', '1')))):
+            result, _, module, _ = self.bridge(command, unreadable='1', **options)
+            self.assertEqual((result, self.usb, self.usb_volume), ('failed', usb, None), command)
+            self.assertIn(f'ENABLE_NATIVE_RATE_PCM={0 if command == "pcm1" else 1}\n', module)
 
     def test_settings_bridge_hires_handoff(self):
         on = dict(setting=1, prop='1', companion=True, companion_files=('active',))

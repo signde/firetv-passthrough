@@ -389,6 +389,10 @@ plays through the mixer and tries again the next time it resumes.
 
 ### Direct USB DAC output
 
+> **Community-supported.** This option is tested and maintained by community members who
+> use a USB DAC, not by the module's maintainer. If something doesn't work, open an issue
+> with the DAC's name and the module log.
+
 Fire OS plays everything to a USB DAC through Android’s mixer, at one rate for all
 apps: 96 kHz with the DAC tested here. With **Direct USB DAC output** on, stereo music
 and films go to the DAC at the rate the app plays them, from 44.1 to 192 kHz, without
@@ -426,10 +430,13 @@ does multichannel PCM, mixed down to the DAC's channels. HDMI is not affected.
 Turn **USB DAC volume control** off for a **line output**: everything plays at full level,
 for an amplifier with its own volume control. Turn the amplifier down first, and
 **don't use headphones**. The remote then controls your display or receiver as usual.
+The first time, the level goes up only once direct output works, about a minute after the
+reboot. After that it stays at full level, also while the Cube starts.
 
 Neither setting touches the volume or mute inside the DAC. Both changes take a reboot,
 and updates keep them. When you turn direct USB output off, or disable or remove the module
-in Magisk, Android's volume for a USB DAC goes back to what it was before.
+in Magisk, Android's volume for a USB DAC goes back to what it was before. Fire TV AV
+records that volume before it changes anything. If it can't, the option stays off.
 
 From a computer, run one of these and reboot. They take care of the volume too, which a
 change in `config.sh` by hand doesn't do before the reboot:
@@ -466,7 +473,8 @@ Good to know:
 - To keep the remote from changing the display's volume, Fire TV AV tells Fire OS's
   equipment control that a hearing aid is connected. Fire OS then handles the volume
   buttons itself. Nothing else on this build uses that state, but Amazon's usage figures
-  may count a hearing aid. With volume control off this isn't done.
+  may count a hearing aid. With volume control off this isn't done. If you use a real
+  Bluetooth hearing aid, its state is left alone: Fire TV AV only takes back its own.
 
 #### What it changes in Fire OS
 

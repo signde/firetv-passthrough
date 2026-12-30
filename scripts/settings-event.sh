@@ -112,11 +112,11 @@ case "$command" in
         rm -f "$MODDIR/vc1/failed" || result=failed ;;
     ac4?) sed -i "s/^HIDE_AC4_DECODER=.*/HIDE_AC4_DECODER=${command#ac4}/" "$MODDIR/config.sh" || result=failed ;;
     pcm?)
-        if sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh"; then
-            # Direct USB output goes on and off with it.
-            [ "${ENABLE_USB_DIRECT:-0}" != 1 ] || usb_volume_switched "$MODDIR" || result=failed
+        # Direct USB output goes on and off with it.
+        if [ "${ENABLE_USB_DIRECT:-0}" = 1 ]; then
+            usb_direct_set "$MODDIR" ENABLE_NATIVE_RATE_PCM "${command#pcm}" || result=failed
         else
-            result=failed
+            sed -i "s/^ENABLE_NATIVE_RATE_PCM=.*/ENABLE_NATIVE_RATE_PCM=${command#pcm}/" "$MODDIR/config.sh" || result=failed
         fi ;;
     usb?) usb_direct_set "$MODDIR" ENABLE_USB_DIRECT "${command#usb}" || result=failed ;;
     usbvol?) usb_direct_set "$MODDIR" USB_VOLUME_CONTROL "${command#usbvol}" || result=failed ;;

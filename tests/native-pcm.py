@@ -21,6 +21,7 @@ class NativePcm(unittest.TestCase):
         self.module.mkdir()
         for name in ('module.prop', 'customize.sh', 'post-fs-data.sh', 'config.sh'):
             text = (ROOT/'native-pcm'/name).read_text().replace('/data/adb', str(self.adb))
+            text = text.replace('/vendor/etc/usb_audio_policy_configuration.xml', str(self.base/'usb-policy'))
             (self.module/name).write_text(text)
         (self.module/'zygisk').mkdir()
         (self.module/'zygisk/armeabi-v7a.so').write_bytes(b'test-library')
@@ -100,16 +101,24 @@ set_perm() { chmod "$4" "$1"; }
             self.assertEqual(active.exists(), expected, (setting, marker))
 
     def test_opens_usb_dac_tracks_as_32_bit_only_with_direct_usb_on(self):
-        usb = self.module/'usb-direct'
-        for pcm, direct, marker, expected in ((1, 1, None, True), (1, 0, None, False), (1, None, None, False),
-                                              (1, 1, 'disable', False), (0, 1, None, False)):
+        usb, policy = self.module/'usb-direct', self.base/'usb-policy'
+        direct_output, stock = '<mixPort name="usb_device direct"/>', '<mixPort name="usb_device output"/>'
+        for pcm, direct, marker, listed, expected in (
+                (1, 1, None, direct_output, True), (1, 0, None, direct_output, False), (1, None, None, direct_output, False),
+                (1, 1, 'disable', direct_output, False), (0, 1, None, direct_output, False),
+                # On, but not there: another build, a failure, or Fire TV AV starts after this. It sets the marker then.
+                (1, 1, None, stock, False), (1, 1, None, direct_output, True), (1, 1, None, None, False)):
+            policy.unlink(missing_ok=True)
+            if listed:
+                policy.write_text(listed)
             (self.ftav/'disable').unlink(missing_ok=True)
             (self.ftav/'config.sh').write_text(f'ENABLE_NATIVE_RATE_PCM={pcm}\n' +
                                                ('' if direct is None else f'ENABLE_USB_DIRECT={direct}\n'))
             if marker:
                 (self.ftav/marker).touch()
-            self.assertEqual(self.run_shell('sh "$MODPATH/post-fs-data.sh"').returncode, 0)
-            self.assertEqual(usb.exists(), expected, (pcm, direct, marker))
+            done = self.run_shell('sh "$MODPATH/post-fs-data.sh"')
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            self.assertEqual(usb.exists(), expected, (pcm, direct, marker, listed))
 
 
 unittest.main(argv=[__file__], verbosity=2)

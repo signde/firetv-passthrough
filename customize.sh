@@ -43,8 +43,9 @@ if [ -f "$old" ] && [ -f "$MODPATH/config.sh" ]; then
         v=$(sed -n "s/^$k=\([01]\)\$/\1/p" "$old" | tail -n 1)
         [ -z "$v" ] || sed -i "s/^$k=.*/$k=$v/" "$MODPATH/config.sh" || abort "Cannot keep the settings."
     done
-    # The volume of a USB DAC has started low already and is the user's; and what it was before (scripts/usb-direct.sh).
-    for file in usb-volume usb-volume-before; do
+    # The volume of a USB DAC has started low already and is the user's; what it was before; and whether the remote was told
+    # to leave the display's volume alone (scripts/usb-direct.sh).
+    for file in usb-volume usb-volume-before usb-remote; do
         [ ! -f "${old%/*}/$file" ] || cp "${old%/*}/$file" "$MODPATH/$file" || abort "Cannot keep the settings."
     done
 fi

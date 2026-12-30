@@ -92,7 +92,7 @@ public final class SettingsActivity extends Activity {
             LinearLayout row = rows[i] = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(18),dp(7),dp(18),dp(7));
             row.setFocusable(true); row.setFocusableInTouchMode(true); row.setClickable(true);
-            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : i == USB_VOLUME ? 90 : filterRow(i) || depth(i) > 0 ? 72 : 76));
+            LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(i == HANDOFF ? 110 : i == USB || i == USB_VOLUME ? 90 : filterRow(i) || depth(i) > 0 ? 72 : 76));
             box.topMargin = dp(depth(i) > 0 ? 4 : 8);
             box.leftMargin = dp(40 * depth(i));
             page.addView(row, box);
@@ -226,9 +226,10 @@ public final class SettingsActivity extends Activity {
                 companion.equals("nozygisk") ? "Enable Zygisk and reboot." :
                 companion.equals("enabled") ? "Update the companion module." : "Reboot to enable the companion.") :
             !usb.equals(s[1+USB*2]) ? "Reboot to apply" :
-            selected[USB] ? "Stereo music plays at its own rate. Other sounds are silent meanwhile." :
-            "A USB DAC gets everything resampled by Android’s mixer" +
-                (companion.equals("enabled") ? "" : ". Needs the Zygisk companion module."));
+            (selected[USB] ? "Stereo music plays at its own rate, with other sounds silent." :
+            "A USB DAC gets everything resampled by Android’s mixer." +
+                (companion.equals("enabled") ? "" : " Needs the Zygisk companion module.")) +
+            "\nCommunity-supported: tested and maintained by users with a USB DAC.");
         details[USB_VOLUME].setText(!s[2+USB_VOLUME*2].equals(s[1+USB_VOLUME*2]) ?
             (selected[USB_VOLUME] ? "Reboot to apply. Starts low." :
                 "Reboot to apply. Always at full level then:\nturn the amplifier down first, and don’t use headphones.") :

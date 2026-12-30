@@ -18,6 +18,9 @@
 # The copy says "line output" for USB_VOLUME_CONTROL=0. The driver code, the volume and the app all go by that, so a
 # changed setting takes effect as a whole, at the next boot.
 USB_POLICY=/vendor/etc/usb_audio_policy_configuration.xml
+# The state folder of the audio runtime (scripts/dts-service.sh), and the Zygisk companion.
+USB_RUNTIME=/dev/firetv_dtshd
+USB_COMPANION=/data/adb/modules/firetv_native_pcm
 USB_VOLUME_START=4
 # The Fire OS builds this was tested on (ro.build.display.id). Add one only after testing it there.
 USB_BUILDS='PS7718.5826N'
@@ -75,6 +78,16 @@ usb_direct_start() {
     return "$result"
 }
 
+# From post-fs-data.sh, after that: the companion opens apps' tracks for a USB DAC as 32-bit only if the direct output is
+# there, and not on another build or after a failure. It looks for that itself too: Magisk may start either one first.
+usb_direct_companion() {
+    if usb_direct_active && [ -e "$USB_COMPANION/active" ]; then
+        touch "$USB_COMPANION/usb-direct"
+    else
+        rm -f "$USB_COMPANION/usb-direct"
+    fi
+}
+
 # For the app. $1: the module folder, $2: the audio runtime's state folder. Prints the state of direct USB output and of
 # its volume control: 1, 0, or unavailable; for the first also starting, or noguard. The runtime's files stay when it
 # ends for good, as after a DAC that hangs the audio service. Fire OS's hi-res path is off then, and so is direct output.
@@ -117,9 +130,9 @@ usb_volume_keep() {
 # Puts them back, checked by reading them. The record stays: they are put back again at the next boot, in case they
 # change until then. $1: the module folder.
 usb_volume_restore() {
+    usb_remote "$1" 0
     [ -f "$1/usb-volume-before" ] || return 0
     rm -f "$1/usb-volume"
-    usb_remote 0
     usb_volume_device
     if [ -n "$device" ]; then
         # Android saves the volume in use itself, a moment after a change.
@@ -150,9 +163,9 @@ usb_volume_finish() {
 
 # When native-rate PCM, direct USB output or its volume control has been switched in config.sh. The next boot then has
 # the right volume before the first sound: low, or what it was before. A line output goes to the top only once it is one.
-# $1: the module folder.
+# On a Fire OS build without direct output nothing changes. $1: the module folder.
 usb_volume_switched() {
-    if ! usb_direct_wanted "$1"; then
+    if ! usb_direct_wanted "$1" || ! { usb_direct_active || usb_direct_known "$USB_POLICY"; }; then
         usb_volume_restore "$1"
         return
     fi
@@ -161,27 +174,46 @@ usb_volume_switched() {
     for name in $USB_VOLUMES; do settings put system "$name" "$USB_VOLUME_START" </dev/null || return 1; done
 }
 
-# $1: the module folder, $2: ENABLE_USB_DIRECT or USB_VOLUME_CONTROL, $3: 1 or 0.
+usb_save() { sed -i "s/^$2=.*/$2=$3/" "$1/config.sh" && [ "$(usb_setting "$1" "$2")" = "$3" ]; }
+
+# $1: the module folder, $2: ENABLE_NATIVE_RATE_PCM, ENABLE_USB_DIRECT or USB_VOLUME_CONTROL, $3: 1 or 0. If switching on
+# fails, as when the volumes can't be recorded, the setting goes back too. Switching off stays: the volumes' record is
+# there to try again at the next boot.
 usb_direct_set() {
-    sed -i "s/^$2=.*/$2=$3/" "$1/config.sh" && [ "$(usb_setting "$1" "$2")" = "$3" ] && usb_volume_switched "$1"
+    previous=$(usb_setting "$1" "$2")
+    if usb_save "$1" "$2" "$3" && usb_volume_switched "$1"; then return 0; fi
+    if usb_direct_wanted "$1"; then
+        usb_save "$1" "$2" "${previous:-0}"
+        usb_direct_wanted "$1" || usb_volume_restore "$1"
+    fi
+    return 1
 }
 
 # Fire OS has the remote change the volume of the display or receiver itself, by infrared. For headphones and hearing
 # aids on Bluetooth it takes that off the volume and mute buttons, but not for a USB DAC. So its equipment control is
-# told here that a hearing aid is connected. Nothing else in Fire OS uses that state, and equipment control goes back to
-# the real one when it is told otherwise, or starts again.
-# $1: 1 if the buttons are to leave the display or receiver alone, 0 for Fire OS as it is.
+# told here that a hearing aid is connected. Nothing else in Fire OS uses that state. Equipment control asks Bluetooth for
+# the real one when it is told that a hearing aid is gone, or starts again.
+# The file usb-remote in the module folder says that the state is from here. Without it, a real hearing aid is connected,
+# and nothing is said about it.
+# $1: the module folder, $2: 1 if the buttons are to leave the display or receiver alone, 0 for Fire OS as it is.
 usb_remote() {
+    [ "$2" = 1 ] || [ -f "$1/usb-remote" ] || return 0
     told=$(settings get secure hearing_aid_connected </dev/null)
-    [ "$told" = 1 ] || told=0
-    [ "$told" = "$1" ] ||
+    if [ "$2" = 1 ]; then
+        [ "$told" != 1 ] && touch "$1/usb-remote" || return 0
+    fi
+    { [ "$2" = 0 ] && [ "$told" != 1 ]; } ||
         am broadcast -p com.amazon.tv.devicecontrol \
             -a android.bluetooth.hearingaid.profile.action.CONNECTION_STATE_CHANGED \
-            --ei android.bluetooth.profile.extra.STATE $(($1 * 2)) </dev/null >/dev/null 2>&1
+            --ei android.bluetooth.profile.extra.STATE $(($2 * 2)) </dev/null >/dev/null 2>&1 || return 1
+    # Taken back: a state that stays now is a real one.
+    [ "$2" = 1 ] || rm -f "$1/usb-remote"
 }
 
 # Puts the volume where it belongs, if music goes to a USB DAC now; fails otherwise. $1: the module folder. usb-volume
-# there says that volume control has started low.
+# there says that volume control has started low. Nothing is changed before Android's volumes are recorded, or if the
+# audio runtime has no guard for direct output, which then never starts. A line output goes to the top only once direct
+# output works, about a minute after boot.
 usb_volume_check() {
     # Switched off, or the module disabled, since the last boot: the volume is Android's again.
     usb_direct_wanted "$1" || return 1
@@ -190,15 +222,21 @@ usb_volume_check() {
     now=$(printf '%s\n' "$music" | sed -n "s/.*($device): \([0-9]*\).*/\1/p")
     top=$(printf '%s\n' "$music" | sed -n 's/^ *Max: *\([0-9]*\) *$/\1/p')
     [ -n "$now" ] && [ -n "$top" ] || return 1
+    state=$(usb_direct_status "$1" "$USB_RUNTIME")
+    if [ "${state%,*}" = noguard ]; then
+        usb_remote "$1" 0
+        return 0
+    fi
+    usb_volume_keep "$1" || return 1
     if usb_line_output; then
         rm -f "$1/usb-volume"
-        usb_remote 0
+        usb_remote "$1" 0
         # Volume control switched on since the boot: the low volume saved for the next one is to stay.
-        [ "$(usb_setting "$1" USB_VOLUME_CONTROL)" = 0 ] || return 0
+        [ "$(usb_setting "$1" USB_VOLUME_CONTROL)" = 0 ] && [ "${state%,*}" = 1 ] || return 0
         [ "$now" != "$top" ] && ! printf '%s\n' "$music" | grep -q '^ *Muted: true' || return 0
         media volume --stream 3 --set "$top" </dev/null >/dev/null 2>&1
     else
-        usb_remote 1
+        usb_remote "$1" 1
         [ ! -f "$1/usb-volume" ] || return 0
         if [ "$now" -gt "$USB_VOLUME_START" ]; then
             media volume --stream 3 --set "$USB_VOLUME_START" </dev/null >/dev/null 2>&1 || return 1
@@ -216,7 +254,7 @@ usb_volume_settle() {
         sleep 1
         tries=$((tries + 1))
     done
-    usb_remote 0
+    usb_remote "$1" 0
 }
 
 # Has usb_volume_run look again a few times: equipment control goes back to the real state some seconds after it or
@@ -243,17 +281,18 @@ usb_volume_run() {
     trap 'kill $changes $devices 2>/dev/null; rm -f "$events"' EXIT
     trap 'exit 0' TERM INT HUP
     usb_boot_wait
-    usb_volume_keep "$1"
+    usb_volume_keep "$1" || log -t FireTVAV "Could not record the volume of a USB DAC; it stays as it is until that works"
+    mkdir -p "$USB_RUNTIME"
     logcat -b events -b system -v raw -T 1 -s volume_changed am_proc_start UsbAlsaDevice > "$events" 2>/dev/null &
     changes=$!
-    /data/adb/magisk/busybox inotifyd - /dev/snd:nd "$1:nd" > "$events" 2>/dev/null &
+    /data/adb/magisk/busybox inotifyd - /dev/snd:nd "$1:nd" "$USB_RUNTIME:n" > "$events" 2>/dev/null &
     devices=$!
     usb_volume_later
     {
         usb_volume_settle "$1"
         while read -r event; do
             case "$event" in
-                again) usb_volume_check "$1" || usb_remote 0 ;;
+                again) usb_volume_check "$1" || usb_remote "$1" 0 ;;
                 # The music volume: [stream, before, now, top, by whom]. After the low start it is the user's.
                 '[3,'*) [ -f "$1/usb-volume" ] || usb_volume_check "$1" ;;
                 # An app that starts: [user, process, app, name, ...].
@@ -261,7 +300,9 @@ usb_volume_run() {
                 # A sound device that plays, new or gone, or something in the jack of one.
                 [nd]*pcmC*p|'OUTPUT JACK connected: true') usb_volume_settle "$1"; usb_volume_later ;;
                 # The jack is empty: Android takes music off the DAC in a moment.
-                'OUTPUT JACK connected: false') sleep 1; usb_volume_check "$1" || usb_remote 0; usb_volume_later ;;
+                'OUTPUT JACK connected: false') sleep 1; usb_volume_check "$1" || usb_remote "$1" 0; usb_volume_later ;;
+                # The audio runtime is ready, with or without its guard.
+                n*"$tab"ready) usb_volume_settle "$1" ;;
                 # The module disabled or removed in Magisk, which starts nothing of it at the next boot; or not after all.
                 n*"$tab"disable|n*"$tab"remove) usb_volume_finish "$1" ;;
                 d*"$tab"disable|d*"$tab"remove) usb_volume_switched "$1"; usb_volume_settle "$1" ;;
