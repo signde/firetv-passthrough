@@ -436,7 +436,8 @@ reboot. After that it stays at full level, also while the Cube starts.
 Neither setting touches the volume or mute inside the DAC. Both changes take a reboot,
 and updates keep them. When you turn direct USB output off, or disable or remove the module
 in Magisk, Android's volume for a USB DAC goes back to what it was before. Fire TV AV
-records that volume before it changes anything. If it can't, the option stays off.
+records that volume before it changes anything. If it can't, or if Android doesn't save the
+low volume, the setting and both volumes stay as they were.
 
 From a computer, run one of these and reboot. They take care of the volume too, which a
 change in `config.sh` by hand doesn't do before the reboot:

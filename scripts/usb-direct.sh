@@ -114,17 +114,40 @@ usb_volume_device() {
     case "$device" in usb_headset|usb_device) ;; *) device= ;; esac
 }
 
-# Before the first change of Android's saved volumes. $1: the module folder. Fails if they can't be read.
-usb_volume_keep() {
-    [ ! -f "$1/usb-volume-before" ] || return 0
-    before=
+# Its level there, from the same output.
+usb_volume_now() { printf '%s\n' "$music" | sed -n "s/.*($device): \([0-9]*\).*/\1/p"; }
+
+# Prints Android's saved volumes, a line name=value for each. Fails if they can't be read.
+usb_volumes_read() {
     for name in $USB_VOLUMES; do
         value=$(settings get system "$name" </dev/null)
         case "$value" in null) ;; ''|*[!0-9]*) return 1 ;; esac
-        before="$before$name=$value
-"
+        echo "$name=$value"
     done
-    printf '%s' "$before" > "$1/usb-volume-before.new" && mv -f "$1/usb-volume-before.new" "$1/usb-volume-before"
+}
+
+# Saves the volumes in $1, lines like those, and reads each one back: Android can ignore a change without an error. Fails
+# if one of them isn't there then.
+usb_volumes_write() {
+    written=0
+    while IFS='=' read -r name value; do
+        if [ "$value" = null ]; then
+            settings delete system "$name" </dev/null >/dev/null 2>&1
+        else
+            settings put system "$name" "$value" </dev/null >/dev/null 2>&1
+        fi
+        [ "$(settings get system "$name" </dev/null)" = "$value" ] || written=1
+    done <<EOF
+$1
+EOF
+    return "$written"
+}
+
+# Before the first change of Android's saved volumes. $1: the module folder. Fails if they can't be read.
+usb_volume_keep() {
+    [ ! -f "$1/usb-volume-before" ] || return 0
+    before=$(usb_volumes_read) || return 1
+    printf '%s\n' "$before" > "$1/usb-volume-before.new" && mv -f "$1/usb-volume-before.new" "$1/usb-volume-before"
 }
 
 # Puts them back, checked by reading them. The record stays: they are put back again at the next boot, in case they
@@ -140,16 +163,7 @@ usb_volume_restore() {
         media volume --stream 3 --set "${level:-$USB_VOLUME_START}" </dev/null >/dev/null 2>&1
         sleep 1
     fi
-    restored=0
-    while IFS='=' read -r name value; do
-        if [ "$value" = null ]; then
-            settings delete system "$name" </dev/null >/dev/null 2>&1
-        else
-            settings put system "$name" "$value" </dev/null >/dev/null 2>&1
-        fi
-        [ "$(settings get system "$name" </dev/null)" = "$value" ] || restored=1
-    done < "$1/usb-volume-before"
-    return "$restored"
+    usb_volumes_write "$(cat "$1/usb-volume-before")"
 }
 
 # The same for the last time. Only then the record goes; if it failed, it is there to try again.
@@ -163,28 +177,32 @@ usb_volume_finish() {
 
 # When native-rate PCM, direct USB output or its volume control has been switched in config.sh. The next boot then has
 # the right volume before the first sound: low, or what it was before. A line output goes to the top only once it is one.
-# On a Fire OS build without direct output nothing changes. $1: the module folder.
+# On a Fire OS build without direct output nothing changes. $1: the module folder. If the low volume can't be saved for
+# both kinds of DAC, both go back to what they were just before, and usb-volume stays as it was.
 usb_volume_switched() {
     if ! usb_direct_wanted "$1" || ! { usb_direct_active || usb_direct_known "$USB_POLICY"; }; then
         usb_volume_restore "$1"
         return
     fi
-    usb_volume_keep "$1" || return 1
-    rm -f "$1/usb-volume"
-    for name in $USB_VOLUMES; do settings put system "$name" "$USB_VOLUME_START" </dev/null || return 1; done
+    usb_volume_keep "$1" && last=$(usb_volumes_read) || return 1
+    if usb_volumes_write "$(printf '%s\n' "$last" | sed "s/=.*/=$USB_VOLUME_START/")"; then
+        rm -f "$1/usb-volume"
+        return
+    fi
+    usb_volumes_write "$last" || log -t FireTVAV "Could not put back the volume of a USB DAC after a failed change"
+    return 1
 }
 
 usb_save() { sed -i "s/^$2=.*/$2=$3/" "$1/config.sh" && [ "$(usb_setting "$1" "$2")" = "$3" ]; }
 
 # $1: the module folder, $2: ENABLE_NATIVE_RATE_PCM, ENABLE_USB_DIRECT or USB_VOLUME_CONTROL, $3: 1 or 0. If switching on
-# fails, as when the volumes can't be recorded, the setting goes back too. Switching off stays: the volumes' record is
-# there to try again at the next boot.
+# fails, as when the volumes can't be recorded or lowered, the setting goes back too, and the volumes have already
+# (usb_volume_switched). Switching off stays: the volumes' record is there to try again at the next boot.
 usb_direct_set() {
     previous=$(usb_setting "$1" "$2")
     if usb_save "$1" "$2" "$3" && usb_volume_switched "$1"; then return 0; fi
     if usb_direct_wanted "$1"; then
         usb_save "$1" "$2" "${previous:-0}"
-        usb_direct_wanted "$1" || usb_volume_restore "$1"
     fi
     return 1
 }
@@ -219,7 +237,7 @@ usb_volume_check() {
     usb_direct_wanted "$1" || return 1
     usb_volume_device
     [ -n "$device" ] || return 1
-    now=$(printf '%s\n' "$music" | sed -n "s/.*($device): \([0-9]*\).*/\1/p")
+    now=$(usb_volume_now)
     top=$(printf '%s\n' "$music" | sed -n 's/^ *Max: *\([0-9]*\) *$/\1/p')
     [ -n "$now" ] && [ -n "$top" ] || return 1
     state=$(usb_direct_status "$1" "$USB_RUNTIME")
@@ -240,6 +258,10 @@ usb_volume_check() {
         [ ! -f "$1/usb-volume" ] || return 0
         if [ "$now" -gt "$USB_VOLUME_START" ]; then
             media volume --stream 3 --set "$USB_VOLUME_START" </dev/null >/dev/null 2>&1 || return 1
+            # Low only if Android says so too; else this is tried again.
+            usb_volume_device
+            now=$(usb_volume_now)
+            [ -n "$device" ] && [ "${now:-$top}" -le "$USB_VOLUME_START" ] || return 1
         fi
         touch "$1/usb-volume"
     fi
