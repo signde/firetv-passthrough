@@ -166,7 +166,13 @@ assert b'resetprop -n "$NATIVE_PCM_PROP" 1' in files['scripts/native-rate-pcm.sh
 for line in files['settings-app/build.sha256'].decode().splitlines():
     digest, name = line.split()
     assert hashlib.sha256(files[name]).hexdigest() == digest, name
-assert b'if (Binder.getCallingUid() != 0)' in files['settings-app/src/net/signde/firetvav/SettingsBridge.java']
+provider = files['settings-app/src/net/signde/firetvav/SettingsBridge.java']
+assert b'if (Binder.getCallingUid() != 0)' in provider
+# Adding or reordering controls must not change the updater's choice of ZIPs.
+updater = files['settings-app/src/net/signde/firetvav/UpdateActivity.java']
+assert b'--extra "updateMode:s:$update_mode"' in bridge
+assert b'extras.getString("updateMode")' in provider
+assert b'getString("updateMode"' in updater and b'getString("state"' not in updater
 assert b'resetprop -n' in files['scripts/remote-prompt.sh']
 print('PASS: settings APK, boot default and root-only settings bridge')
 

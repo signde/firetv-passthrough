@@ -84,7 +84,9 @@ public final class UpdateActivity extends Activity {
     private void confirm() {
         Release r = Updates.offer;
         if (r == null || Updates.busy) return;
-        boolean pair = paired();
+        String mode = updateMode();
+        if (mode == null) return;
+        boolean pair = mode.equals("pair");
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("Install Fire TV AV " + r.version + "?")
             .setMessage((pair ? "The main module and native PCM companion will update together."
@@ -96,21 +98,24 @@ public final class UpdateActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
 
-    private boolean paired() {
-        String[] s = prefs.getString("state", "").split(",");
-        return s.length == 23 && !s[18].equals("none") && !s[18].equals("unavailable");
+    private String updateMode() {
+        if (prefs.contains("request")) return null;
+        String mode = prefs.getString("updateMode", "");
+        return mode.equals("single") || mode.equals("pair") ? mode : null;
     }
 
     private void render() {
-        summary.setText("Installed   " + Updates.installed +
-            (paired() ? "     •     Main module and native PCM companion" : "     •     Main module"));
+        String mode = updateMode();
+        String modules = mode == null ? "Waiting for module status. Reopen Fire TV AV if this persists." :
+            mode.equals("pair") ? "Main module and native PCM companion" : "Main module";
+        summary.setText("Installed   " + Updates.installed + "     •     " + modules);
         status.setText(Updates.message.isEmpty() ? "Check GitHub for a newer version." : Updates.message);
         auto.setText("Check when Fire TV AV opens     " + (prefs.getBoolean("autoCheck", false) ? "On" : "Off"));
         boolean available = Updates.offer != null;
         notes.setVisibility(available ? View.VISIBLE : View.GONE);
         install.setVisibility(available ? View.VISIBLE : View.GONE);
         for (TextView t : new TextView[]{check, auto, notes, install}) {
-            t.setEnabled(!Updates.busy);
+            t.setEnabled(!Updates.busy && (t != install || mode != null));
             style(t, t.isFocused());
         }
         if (!Updates.busy && getCurrentFocus() == null) check.requestFocus();

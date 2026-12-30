@@ -48,14 +48,15 @@ def simulate(d, case):
     live = d/'modules'
     pending = d/'modules_update'
     pending.mkdir()
-    pair = case != 'single'
+    pair = case not in ('single', 'single_with_enabled_companion')
+    disabled = case in ('single', 'pair_with_disabled_companion')
     for name in [main, pcm]:
         m = live/name
         m.mkdir(parents=True)
         (m/'module.prop').write_text(f'id={name}\nversionCode=1\nversion=0.0.1\n')
         (m/'config.sh').write_text('EXAMPLE=1\n')
     (live/main/'verify-firmware.sh').write_text('verify_firmware() { FIRMWARE_PROFILE=ps; }\n')
-    if not pair:
+    if disabled:
         (live/pcm/'disable').touch()
     if case == 'busy':
         (pending/'foreign').touch()
@@ -104,7 +105,9 @@ content() {
     ok = case in ('pair', 'single')
     assert (run.returncode == 0) == ok and (d/'restarted').exists() == ok, case
     assert (pending/main).exists() == ok and (pending/pcm).exists() == (ok and pair)
-    assert (live/pcm/'disable').exists() == (not pair)
+    assert (live/pcm/'disable').exists() == disabled
+    if case in ('single_with_enabled_companion', 'pair_with_disabled_companion'):
+        assert 'companion' in (d/'messages').read_text()
     if not ok:
         for name in [main, pcm]:
             assert 'versionCode=1' in (live/name/'module.prop').read_text()
@@ -115,6 +118,7 @@ content() {
 
 with tempfile.TemporaryDirectory() as tmp:
     signed(Path(tmp))
-for case in ('pair', 'single', 'busy', 'fail', 'settings'):
+for case in ('pair', 'single', 'single_with_enabled_companion', 'pair_with_disabled_companion',
+             'busy', 'fail', 'settings'):
     with tempfile.TemporaryDirectory() as tmp:
         simulate(Path(tmp), case)

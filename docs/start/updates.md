@@ -7,6 +7,13 @@ For a first install or an upgrade from a version older than **v0.2.10**,
 
 If your Cube 3 already runs **v0.2.10 or later**, you can update from the app.
 
+!!! note "Companion status changed"
+    If you have the native PCM companion enabled in Magisk and are upgrading
+    from **v0.2.11 or v0.3.0**, [install both ZIPs manually](#manual-update-on-either-device)
+    before rebooting. The bug is in the updater on those versions. Once you
+    have v0.3.1 or later, you can use the app again. If the companion is
+    disabled or absent, you can use the app now.
+
 1. Open **Fire TV AV → Updates → Check for updates**. The check includes
    signed GitHub prereleases. Select **What’s new** to read the release notes.
 2. If an update is available, select **Install and restart** and confirm.

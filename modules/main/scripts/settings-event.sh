@@ -269,4 +269,11 @@ if [ "$direct" = 1 ] && { [ ! -f "$companion/usb-direct" ] || { [ "$native" != e
     direct=nocompanion
 fi
 state="$state,${ENABLE_USB_DIRECT:-0},$direct,${USB_VOLUME_CONTROL:-1},${usb#*,}"
-/system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" >/dev/null
+# Report the Magisk install choice separately from the positional settings.
+# Zygisk and PCM may be off even when the companion module is enabled.
+update_mode=single
+if [ -d "$companion" ] && [ ! -f "$companion/disable" ]; then
+    update_mode=pair
+fi
+/system/bin/content call --user 0 --uri "$bridge" --method result --arg "$id:$state" \
+    --extra "updateMode:s:$update_mode" >/dev/null

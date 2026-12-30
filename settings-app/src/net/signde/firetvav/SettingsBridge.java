@@ -87,7 +87,10 @@ public final class SettingsBridge extends ContentProvider {
             reply.putString("value", pending);
         } else if ("result".equals(method) && arg != null && !pending.isEmpty()
                 && arg.startsWith(pending.substring(0, pending.indexOf(':') + 1))) {
-            prefs.edit().remove("request").putString("state", arg.substring(arg.indexOf(':') + 1)).commit();
+            prefs.edit().remove("request")
+                .putString("state", arg.substring(arg.indexOf(':') + 1))
+                .putString("updateMode", extras == null ? null : extras.getString("updateMode"))
+                .commit();
         }
         return reply;
     }

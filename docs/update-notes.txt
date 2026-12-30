@@ -1,9 +1,7 @@
-Cube 3 on PS7718.5826N gets optional HDR10 and HLG bit-depth correction, Dolby Vision brightness and metadata controls, VC-1 hardware decoding and experimental direct USB DAC output. All are off by default. Keep USB volume control on for headphones.
+Fixes the “Companion status changed” error in the Cube 3 updater.
 
-Fixes vertical stripes after FEL playback and a PCM hang that could leave the next app silent. Both installers now check more files before upgrading.
+If you are on v0.2.11 or v0.3.0 with the native PCM companion enabled, install both v0.3.1 ZIPs in Magisk before rebooting. You can use the app again for future updates.
 
-Stick 4K Max 2 adds audio support through RS8187.4055N.
-
-Thanks to en6ads and wified.
+If the companion is disabled or absent, you can update here as usual.
 
 Experimental. Use at your own risk. If it breaks, you keep both pieces.

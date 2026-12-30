@@ -42,7 +42,11 @@ Check your **exact Fire OS build** before installing. Support varies even within
 
 ## Updates on Cube 3
 
-From v0.2.10 onward, open **Fire TV AV → Updates → Check for updates**.
+If you are on **v0.2.11 or v0.3.0** with the native PCM companion enabled,
+[install both ZIPs in Magisk](https://signde.github.io/firetv-passthrough/start/updates/#manual-update-on-either-device)
+before rebooting. The in-app updater works again from v0.3.1 onward.
+
+For other Cube 3 setups on v0.2.10 or later, open **Fire TV AV → Updates → Check for updates**.
 Select **Install and restart** to confirm. The app checks signed prereleases and updates an installed, enabled companion too.
 
 For older versions and all Stick updates, use Magisk. [Manual updates and removal](https://signde.github.io/firetv-passthrough/start/updates/)

@@ -350,7 +350,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
                helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable',
-               usb='none', before=None, unreadable=''):
+               usb='none', before=None, unreadable='', extra_setting=False):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
@@ -375,6 +375,11 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                                   ('/sys/module/ftav_dvlevels/parameters', base/'levels')):
             assert device_path in script, device_path
             script = script.replace(device_path, str(stub))
+        if extra_setting:
+            # Simulate a new setting inserted before the PCM controls.
+            start = 'state="$state,${ENABLE_NATIVE_RATE_PCM:-0}'
+            self.assertIn(start, script)
+            script = script.replace(start, 'state="$state,1,future"\n' + start)
         (ftav/'scripts/settings-event.sh').write_text(script)
         config = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', f'ENABLE_NATIVE_RATE_PCM={setting}')
         if overlay is not None:
@@ -452,7 +457,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
                 ('getprop', f'case "$1" in ro.product.device) echo {device} ;; highresaudio.enable) {value} ;; esac'),
                 ('content', 'case "$*" in *"--method request"*) '
                             'echo "Result: Bundle[{value=12345678-1234-1234-1234-123456789abc:$COMMAND}]" ;; '
-                            '*"--method result"*) echo "$9" > "$BASE/result" ;; esac'),
+                            '*"--method result"*) echo "$9" > "$BASE/result"; '
+                            'echo "${10} ${11}" > "$BASE/extra" ;; esac'),
                 ('busybox', 'exit 0'),
                 ('settings', '''case "$1" in
     get) [ -z "$UNREADABLE" ] || exit 0
@@ -470,6 +476,10 @@ echo "$*" >> "$BASE/settings"'''),
                                   'COMMAND': command, 'UNREADABLE': unreadable}, capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         fields = (base/'result').read_text().strip().split(':', 1)[1].split(',')
+        self.update_extra = (base/'extra').read_text().strip()
+        if extra_setting:
+            self.assertEqual(fields[15:17], ['1', 'future'])
+            del fields[15:17]
         # The app reads 24 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
         # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output and its volume control.
@@ -491,6 +501,19 @@ echo "$*" >> "$BASE/settings"'''),
             command, ['1', overlay] if overlay is not None else ['0', 'off']))
         return (fields[0], tuple(fields[15:19]), (ftav/'config.sh').read_text(),
                 (native/'config.sh').read_text() if companion else None)
+
+    def test_update_mode_independent_of_settings(self):
+        # Update installed and enabled companions even when PCM or Zygisk is off.
+        for extra in (False, True):
+            for expected, options in (
+                    ('single', {}),
+                    ('single', dict(companion=True, companion_files=('disable',))),
+                    ('pair', dict(companion=True, zygisk=0)),
+                    ('pair', dict(companion=True, setting=0)),
+                    ('pair', dict(companion=True, setting=1, companion_files=('active',)))):
+                with self.subTest(extra=extra, options=options):
+                    self.bridge(extra_setting=extra, **options)
+                    self.assertEqual(self.update_extra, '--extra updateMode:s:' + expected)
 
     def test_settings_bridge_hdr10(self):
         # Status: the saved choice, and whether the helper is at work.

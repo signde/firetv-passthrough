@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (experimental)
+
+Fixes the Cube 3 updater’s “Companion status changed” error. The app now checks
+the native PCM companion separately from the list of settings. Adding or
+reordering settings no longer affects which modules the app updates.
+
+**Upgrading from v0.2.11 or v0.3.0 with the companion enabled?** Install both
+v0.3.1 ZIPs in Magisk before rebooting. Future updates can use the app again.
+If the companion is absent or disabled, use the in-app updater as usual.
+
+Thanks to [Wagmans](https://xdaforums.com/posts/90885315/) for reporting this.
+
 ## 0.3.0 (experimental)
 
 ### Fire TV Cube (3rd gen)
