@@ -45,7 +45,7 @@ static bool is_hd(const struct request *q)
 {
 	u32 w = le16_to_cpu(q->width), h = le16_to_cpu(q->height);
 
-	return w <= 1920 && h <= 1088 && (w > 1280 || h > 720);
+	return w > 0 && w <= 1920 && h <= 1088 && (w > 1280 || h > 720);
 }
 
 /* The option that has to be on before a player can skip the deinterlacer. */
