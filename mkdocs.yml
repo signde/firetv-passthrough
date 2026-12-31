@@ -76,6 +76,7 @@ nav:
       - Zygisk companion: audio/companion.md
       - Release when needed: audio/handoff.md
       - Direct USB DAC output: audio/usb-dac.md
+      - HDMI input with a USB DAC: audio/hdmi-input.md
       - Mono movie tracks: audio/mono.md
       - Hide AC-4 decoder: audio/ac4.md
   - Video:

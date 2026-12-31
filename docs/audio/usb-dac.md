@@ -66,6 +66,7 @@ low volume, the setting and both volumes stay as they were.
   before that isn't changed: Amazon Music resamples songs to 96 or 192 kHz itself.
 - While a track plays direct, it has the DAC to itself: other sounds, such as menu
   clicks, are silent. They are back when it pauses or ends.
+- If sound from the Cube’s HDMI input breaks up, turn on [HDMI input at 48 kHz](hdmi-input.md).
 - An app that starts playing in the first minute or so after a reboot uses the mixer, and
   stays there until it opens a new audio output. Amazon Music keeps the same one for all
   songs, so close the app and open it again.
