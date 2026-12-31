@@ -11,7 +11,8 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
     pq_init
     pq_boot
     rm -f "$MODDIR/video/chroma.failed"
-    if [ "$ENABLE_CHROMA_POSITION" = 1 ] || [ "$ENABLE_PROGRESSIVE_BYPASS" = 1 ]; then
+    if [ "$ENABLE_CHROMA_POSITION" = 1 ] || [ "$ENABLE_PROGRESSIVE_BYPASS" = 1 ] ||
+       [ "${ENABLE_PROGRESSIVE_BYPASS_1080P:-0}" = 1 ]; then
         (
             sh "$MODDIR/scripts/chroma.sh" "$MODDIR" || touch "$MODDIR/video/chroma.failed"
         ) > "$MODDIR/video/chroma.log" 2>&1 &

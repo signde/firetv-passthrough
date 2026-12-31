@@ -1,11 +1,14 @@
 # Experimental chroma controls on the Fire TV Cube (3rd gen)
 
-In Fire TV AV, open **Picture filters**, choose either option and reboot. Both default to off. Fire TV AV v0.2.11 requires the FEL helper and a participating player. Players can be installed or updated at any time. No package registration or root grant is required.
+In Fire TV AV, open **Picture filters**, choose an option and reboot. All default to off. Fire TV AV v0.2.11 requires the FEL helper and a participating player. Players can be installed or updated at any time. No package registration or root grant is required.
 
 - **Vertical chroma position** follows the stream’s AVC or HEVC sequence parameter set (SPS). Each player checks the initialization data and can also read an SPS from the first input buffer. It does not guess from BT.2020, HDR or container tags.
 - **Bypass deinterlacing for 4K** skips the deinterlacer for eligible progressive SDR and HDR10 frames. This also skips the deinterlacer’s noise reduction and deblocking. Dolby Vision already takes a separate path.
+- **Allow deinterlacer bypass for 1080p** (PS7718) lets players skip the deinterlacer for progressive 1080p where it misplaces the color.
 
-The scope is progressive, unprotected 4:2:0 video. The helper skips MVC 3D, interlaced, 4:2:2 and 4:4:4 frames. It changes vertical placement only on the compressed video path. The 1080p AVC and HEVC tests showed 4:2:2 output from the deinterlacer. They did not establish whether its placement was correct. The helper leaves 1080p alone.
+The scope is progressive, unprotected 4:2:0 video. The helper skips MVC 3D, interlaced, 4:2:2 and 4:4:4 frames. It changes vertical placement only on the compressed video path.
+
+At 1080p the deinterlacer’s 4:2:2 output keeps every pixel of brightness, but puts the color of uncompressed frames half a line too high. H.264, 8-bit HEVC, AV1, MPEG-2 and VC-1 have such frames. Without the deinterlacer their color is exact. Compressed frames (10-bit HEVC and VP9) have the right color with the deinterlacer, and without it the video layer repeats it sideways. So the helper leaves compressed 1080p frames to the deinterlacer, whatever the player asks for, and refuses a request for vertical placement at 1080p. Do not send a request for VC-1: with the deinterlacer off, its decoder stopped after a few frames.
 
 ## Player protocol, version 1
 
@@ -17,10 +20,12 @@ Open `/dev/ftav_chroma` for writing with close-on-exec and no creation flag befo
 | --- | --- |
 | 0 | Protocol version 1 |
 | 1 | SPS chroma location type 0–5, or 255 if the progressive 4:2:0 SPS omits it |
-| 2 | 0 for position only, 2 to request progressive bypass on non-DV, or 4 to allow the second layer on Profile 7 |
+| 2 | 0 for position only, 2 to request progressive bypass on non-DV, or 4 to allow the second layer on Profile 7. For 1080p only 2 |
 | 3 | Reserved, must be zero |
-| 4–5 | Width in pixels, unsigned little endian, even, 3200–4096 |
-| 6–7 | Height in pixels, unsigned little endian, even, 240–2160 |
+| 4–5 | Width in pixels, unsigned little endian, even, 3200–4096, or up to 1920 for 1080p |
+| 6–7 | Height in pixels, unsigned little endian, even, 240–2160, or up to 1088 for 1080p |
+
+1080p means wider than 1280 or higher than 720 pixels. Request it only for progressive H.264, HEVC, AV1 or MPEG-2 with types 0, 1 or 255. The helper refuses types 2 to 5 there. A module without the 1080p option refuses the size, and playback continues as usual.
 
 Only request a session for a supported stream. If no SPS can be parsed, skip the request. Types 0, 1 and 255 retain stock vertical positioning. Types 2 and 3 select top, and 4 and 5 select bottom. A half-resolution enhancement layer uses its own phase derived from the base layer. For top placement the expected VD1 and half-size VD2 formatter values are `0x10300011` and `0x10310e11`.
 
@@ -30,8 +35,8 @@ Any app with access can hold the session until its last descriptor closes. The d
 
 ## Verification
 
-Run `tests/chroma-session.sh` as root on an idle test Cube with both options active. For playback tests, inspect `session`, `vd1_hits`, `vd2_hits` and `bypass_hits` under `/sys/module/ftav_chroma/parameters`. The hit counts accumulate across sessions. Check the change in each count. A retained formatter value on a disabled video layer does not indicate an active correction.
+Run `sh tests/chroma.sh` on the host for the helper’s decisions. Run `tests/chroma-session.sh` as root on an idle test Cube with the first two options active, and with all three. For playback tests, inspect `session`, `vd1_hits`, `vd2_hits` and `bypass_hits` under `/sys/module/ftav_chroma/parameters`. The hit counts accumulate across sessions. Check the change in each count. A retained formatter value on a disabled video layer does not indicate an active correction.
 
-Use [en6ads’s patterns and driver notes](https://github.com/signde/firetv-passthrough/issues/11) at native 2160p. Compare the lower row with the reference during playback. Repeat after a seek and restart. Check a centred control, a Profile 7 FEL title, and a 1080p title. Confirm the session returns to zero on stop, Home and force-stop. For temporary development loads only, check for a stale device node after unloading. Fire OS can deny ueventd permission to remove it. Normal changes to the options take effect on reboot.
+For 1080p, [`tests/hd-deinterlacer`](https://github.com/signde/firetv-passthrough/tree/main/tests/hd-deinterlacer) has a test video, captures from a Cube and a script that compares every pixel. Use [en6ads’s patterns and driver notes](https://github.com/signde/firetv-passthrough/issues/11) at native 2160p. Compare the lower row with the reference during playback. Repeat after a seek and restart. Check a centred control, a Profile 7 FEL title, and a 1080p title. Confirm the session returns to zero on stop, Home and force-stop. For temporary development loads only, check for a stale device node after unloading. Fire OS can deny ueventd permission to remove it. Normal changes to the options take effect on reboot.
 
 Thanks to en6ads for the investigation and test clips, and to v-lix, pannal and SamuriHL for the [chroma placement work](https://github.com/pannal/linux-amlogic/issues/39).

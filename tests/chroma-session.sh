@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Run as root on an idle test Cube with both picture options enabled.
+# Run as root on an idle test Cube with color position and the 4K bypass enabled; the 1080p bypass may be on too.
 set -eu
 [ "$(id -u)" = 0 ]
 [ -c /dev/ftav_chroma ]
@@ -8,13 +8,29 @@ ls -Z /dev/ftav_chroma | grep -q 'object_r:firetv_fel_device:s0'
 [ -r /sys/kernel/debug/kprobes/list ]
 p=/sys/module/ftav_chroma/parameters
 [ "$(cat $p/session)" = 0 ]
-[ "$(cat $p/options)" = 3 ]
+options=$(cat $p/options)
+case "$options" in 3|11) ;; *) exit 1 ;; esac
 [ "$(cat /sys/module/aml_media/parameters/dim_cfg)" = 0 ]
-for invalid in '\001' '\001\007\000\000\000\017\160\010' '\001\002\006\000\000\017\160\010' '\001\002\002\000\200\007\070\004' '\001\002\010\000\000\017\160\010' '\001\002\002\001\000\017\160\010'; do
+for invalid in '\001' '\001\007\000\000\000\017\160\010' '\001\002\006\000\000\017\160\010' '\001\002\002\000\200\007\070\004' '\001\000\002\000\000\005\320\002' '\001\000\000\000\200\007\070\004' '\001\002\010\000\000\017\160\010' '\001\002\002\001\000\017\160\010'; do
  if printf "$invalid" > /dev/ftav_chroma 2>/dev/null; then exit 2; fi
  [ "$(cat $p/session)" = 0 ]
 done
-echo 'Rejected malformed/HD/conflicting requests'
+echo 'Rejected malformed/conflicting requests'
+# 1080p: taken only with its own option, and then only the deinterlacer decision is hooked.
+hd() { printf '\001\377\002\000\200\007\070\004'; }
+if [ "$options" = 11 ]; then
+ (
+ exec 7>/dev/ftav_chroma
+ hd >&7
+ [ "$(cat "$p/session")" != 0 ]
+ grep -F 'dim_polic_is_bypass+0x18c' /sys/kernel/debug/kprobes/list | grep -qv DISABLED || exit 7
+ if grep -qE 'vd1_set_dcu\+0x4bc' /sys/kernel/debug/kprobes/list; then exit 7; fi
+ )
+ echo '1080p request passed'
+elif hd >/dev/ftav_chroma 2>/dev/null; then exit 7
+else echo '1080p request refused'
+fi
+[ "$(cat "$p/session")" = 0 ]
 for i in 1 2 3; do
  (
  exec 7>/dev/ftav_chroma

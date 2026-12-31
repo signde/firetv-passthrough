@@ -350,7 +350,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
                helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable',
-               hdmi_input='unavailable', usb='none', before=None, unreadable='', extra_setting=False):
+               hdmi_input='unavailable', usb='none', before=None, unreadable='', extra_setting=False, chroma=None):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
@@ -360,7 +360,9 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         self.vc1 and self.hdmi_input have their pairs. usb: whether the
         USB drivers are known ones (known), and direct output is on since boot (on, line: as a line output); self.usb has
         the pairs for it and its volume, self.usb_volume what was saved for it. before: the saved volumes of a USB DAC
-        before the module's first change. unreadable: Android's settings can't be read."""
+        before the module's first change. unreadable: Android's settings can't be read. chroma: the firmware's profile and
+        the chroma helper: 'off', 'failed' or the options it runs with; self.chroma has the pairs for color position and
+        the deinterlacing bypass for 4K and 1080p."""
         setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
@@ -381,6 +383,10 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             start = 'state="$state,${ENABLE_NATIVE_RATE_PCM:-0}'
             self.assertIn(start, script)
             script = script.replace(start, 'state="$state,1,future"\n' + start)
+        for old, new in (('-c /dev/ftav_chroma', f'-f {base}/node'), ('/dev/ftav_chroma', f'{base}/node'),
+                         ('/sys/module/ftav_chroma/parameters/options', f'{base}/options')):
+            assert old in script, old
+            script = script.replace(old, new)
         (ftav/'scripts/settings-event.sh').write_text(script)
         config = (ROOT/'config.sh').read_text().replace('ENABLE_NATIVE_RATE_PCM=0', f'ENABLE_NATIVE_RATE_PCM={setting}')
         if overlay is not None:
@@ -405,8 +411,17 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
             (ftav/'usb-volume-before').write_text(before)
         (ftav/'scripts/remote-prompt.sh').write_text('remote_property=test.remote\nremote_apply() { :; }\n')
         (ftav/'video/verify-device.sh').write_text(
-            'verify_video_device() { return 1; }\n' if helper is None and levels is None else
-            'verify_video_device() { FEL_PROFILE=test; return 0; }\n')
+            'verify_video_device() { return 1; }\n' if helper is None and levels is None and chroma is None else
+            f'verify_video_device() {{ FEL_PROFILE={chroma[0] if chroma else "test"}; return 0; }}\n')
+        if chroma is not None:
+            (ftav/'video/chroma'/chroma[0]).mkdir(parents=True)
+            (ftav/'video/chroma'/chroma[0]/'ftav_chroma.ko').touch()
+            if chroma[1] == 'failed':
+                (ftav/'video/chroma.failed').touch()
+            elif chroma[1] != 'off':
+                (base/'node').touch()
+                (base/'node').chmod(0o222)
+                (base/'options').write_text(f'{chroma[1]}\n')
         if helper is not None:
             (ftav/'video'/which/'test').mkdir(parents=True)
             (ftav/'video'/which/'test'/f'ftav_{which}.ko').touch()
@@ -483,11 +498,11 @@ echo "$*" >> "$BASE/settings"'''),
         if extra_setting:
             self.assertEqual(fields[15:17], ['1', 'future'])
             del fields[15:17]
-        # The app reads 25 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 26 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
-        # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output, its volume control and the
-        # HDMI input's rate.
-        self.assertEqual(len(fields), 51)
+        # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output, its volume control, the HDMI
+        # input's rate and deinterlacing bypass for 1080p.
+        self.assertEqual(len(fields), 53)
         self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
         if which == 'dvblack':
             self.helper, other = other, self.helper
@@ -499,6 +514,7 @@ echo "$*" >> "$BASE/settings"'''),
         self.usb = (tuple(fields[45:47]), tuple(fields[47:49]))
         self.hdmi_input = tuple(fields[49:51])
         self.hdmi_input_failed = (ftav/'hdmi-input-rate.failed').exists()
+        self.chroma = (tuple(fields[23:25]), tuple(fields[25:27]), tuple(fields[51:53]))
         self.usb_volume = (base/'settings').read_text().splitlines() if (base/'settings').exists() else None
         self.assertEqual((ftav/'usb-volume').exists(), self.usb_volume is None)
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
@@ -535,6 +551,45 @@ echo "$*" >> "$BASE/settings"'''),
             got, _, config, _ = self.bridge(command, helper=helper, saved=saved)
             self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
             self.assertEqual(config, re.sub('(?m)^ENABLE_FULL_HDR10_DEPTH=.$', 'ENABLE_FULL_HDR10_DEPTH=' + command[-1], main))
+
+    def test_settings_bridge_deinterlacing_bypass(self):
+        # Saved choice and what the helper runs with, for color position, 4K and 1080p. 1080p is for PS7718 only.
+        keys = ('ENABLE_CHROMA_POSITION', 'ENABLE_PROGRESSIVE_BYPASS', 'ENABLE_PROGRESSIVE_BYPASS_1080P')
+        for profile, helper, saved, actual in (
+                ('ps7718', 'off', '000', '000'), ('ps7718', 'off', '001', '000'), ('ps7718', '8', '001', '001'),
+                ('ps7718', '11', '111', '111'), ('ps7718', '3', '111', '110'), ('ps7718', '2', '010', '010'),
+                ('ps7718', '1', '100', '100'), ('ps7718', '9', '101', '101'), ('ps7718', 'failed', '001', 'fff'),
+                ('ps7717', '3', '111', '11u'), ('ps7717', 'off', '001', '00u'), ('ps7717', 'failed', '110', 'ffu')):
+            result, *_ = self.bridge(chroma=(profile, helper), lines=[f'{key}={value}' for key, value in zip(keys, saved)])
+            words = {'f': 'failed', 'u': 'unavailable'}
+            self.assertEqual((result, self.chroma), ('ok', tuple((a, words.get(b, b)) for a, b in zip(saved, actual))),
+                             (profile, helper, saved))
+        # Each switch changes only its own line, and the picture defaults switch all three off.
+        main = (ROOT/'config.sh').read_text()
+        for command, key in (('chroma', keys[0]), ('skipdi', keys[1]), ('skiphd', keys[2])):
+            for value in '10':
+                got, _, config, _ = self.bridge(command + value, chroma=('ps7718', 'off'), lines=[f'{key}={1 - int(value)}'])
+                self.assertEqual((got, config), ('ok', re.sub(f'(?m)^{key}=.$', f'{key}={value}', main)), command)
+
+    def test_chroma_helper_options(self):
+        script = (ROOT/'scripts/chroma.sh').read_text()
+        self.assertEqual(script.count('# Reuse the existing player device policy'), 1)
+        script = script.split('# Reuse the existing player device policy')[0] + 'echo "$options"\n'
+        module = self.base/'chroma-options'
+        (module/'video').mkdir(parents=True)
+        (module/'chroma.sh').write_text(script)
+        for profile in ('ps7718', 'ps7717'):
+            (module/'video/verify-device.sh').write_text(f'verify_video_device() {{ FEL_PROFILE={profile}; }}\n')
+            for position in (0, 1):
+                for uhd in (0, 1):
+                    for hd in (0, 1, None):
+                        (module/'config.sh').write_text(
+                            f'ENABLE_CHROMA_POSITION={position}\nENABLE_PROGRESSIVE_BYPASS={uhd}\n' +
+                            ('' if hd is None else f'ENABLE_PROGRESSIVE_BYPASS_1080P={hd}\n'))
+                        run = subprocess.run(['sh', str(module/'chroma.sh'), str(module)], capture_output=True, text=True, timeout=10)
+                        options = position + 2 * uhd + (8 if hd and profile == 'ps7718' else 0)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, f'{options}\n' if options else '', ''),
+                                         (profile, position, uhd, hd))
 
     def test_settings_bridge_dvblack(self):
         # Status: the saved choice, and whether the helper is at work.

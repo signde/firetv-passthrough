@@ -36,7 +36,7 @@ assert b'id=firetv_passthrough\n' in files['module.prop']
 manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
 for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING',
-            b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS', b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_DV_BLACK_LEVEL',
+            b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS', b'ENABLE_PROGRESSIVE_BYPASS_1080P', b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_DV_BLACK_LEVEL',
             b'ENABLE_DV_FILM_LEVELS', b'ENABLE_DV_LEVEL6'):
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Native-rate PCM is off by default and kept across updates.
@@ -147,6 +147,7 @@ assert 'video/dvlevels/ps7718/ftav_dvlevels.ko' in manifest
 assert b'/parameters/dim_cfg' not in files['scripts/chroma.sh']
 assert b'ENABLE_CHROMA_POSITION' in files['scripts/settings-event.sh']
 assert b'ENABLE_PROGRESSIVE_BYPASS' in files['scripts/settings-event.sh']
+assert b'skiphd[01]' in files['scripts/settings-event.sh']
 for name in manifest:
     if name.startswith('video/fel/') and name.endswith('/dvfel.ko'):
         assert name.replace('/fel/', '/chroma/').replace('dvfel.ko', 'ftav_chroma.ko') in manifest

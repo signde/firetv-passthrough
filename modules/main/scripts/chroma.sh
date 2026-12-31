@@ -4,12 +4,12 @@ MODDIR=$1
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/video/verify-device.sh"
 verify_video_device || exit 1
-case "$ENABLE_CHROMA_POSITION:$ENABLE_PROGRESSIVE_BYPASS" in
-    1:1) options=3 ;;
-    1:0) options=1 ;;
-    0:1) options=2 ;;
-    *) exit 0 ;;
-esac
+options=0
+[ "$ENABLE_CHROMA_POSITION" != 1 ] || options=1
+[ "$ENABLE_PROGRESSIVE_BYPASS" != 1 ] || options=$((options + 2))
+# 1080p is checked on PS7718 only.
+[ "${ENABLE_PROGRESSIVE_BYPASS_1080P:-0}:$FEL_PROFILE" != 1:ps7718 ] || options=$((options + 8))
+[ "$options" != 0 ] || exit 0
 # Reuse the existing player device policy once the FEL loader has installed it.
 # No additional live policy reload. No access if the policy is unavailable.
 [ "$ENABLE_FEL" = 1 ] || exit 1
