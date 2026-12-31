@@ -82,6 +82,7 @@ nav:
   - Video:
       - Dolby Vision FEL: video/fel.md
       - 4K chroma corrections: video/chroma.md
+      - Horizontal chroma position: video/horizontal-chroma.md
       - Full HDR10 bit depth: video/hdr10.md
       - Full AV1 bit depth: video/av1.md
       - Dolby Vision brightness: video/brightness.md
