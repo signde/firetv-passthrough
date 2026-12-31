@@ -19,13 +19,13 @@ public final class SettingsActivity extends Activity {
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
         HDR10 = 13, DVBLACK = 14, LEVELS = 15, LEVEL5 = 16, LEVEL5_MENU = 17, LEVEL5_SUBTITLE = 18, LEVEL5_CROPPED = 19,
         LEVEL6 = 20, VC1 = 21, USB = 22, USB_VOLUME = 23, HDMI_INPUT = 24, BYPASS_HD = 25,
-        FILTERS = 26, RESET = 27, UPDATES = 28;
+        AV1 = 26, FILTERS = 27, RESET = 28, UPDATES = 29;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
         "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc",
-        "usb", "usbvol", "hdmiin", "skiphd"};
+        "usb", "usbvol", "hdmiin", "skiphd", "avbits"};
     // The rows from top to bottom.
     private static final int[] ORDER = {0, 1, 2, 3, 4, 5, 6, PCM, MONO, HANDOFF, USB, USB_VOLUME, HDMI_INPUT, OVERLAY,
-        CHROMA, BYPASS, BYPASS_HD, HDR10, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
+        CHROMA, BYPASS, BYPASS_HD, HDR10, AV1, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM", "Mono movie tracks", "Release when needed",
@@ -36,6 +36,7 @@ public final class SettingsActivity extends Activity {
         "Enable VC-1 decoder", "Direct USB DAC output", "USB DAC volume control",
         "HDMI input at 48 kHz",
         "Allow deinterlacer bypass for 1080p",
+        "Full AV1 bit depth",
         "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
@@ -306,6 +307,9 @@ public final class SettingsActivity extends Activity {
             !vc1.equals(s[1+VC1*2]) && !vc1.equals("failed") ? "Reboot to apply" :
             selected[VC1] ? "Players can use the Cube’s own decoder for VC-1 Blu-ray video" :
             "Fire OS hides the Cube’s decoder for VC-1 Blu-ray video from apps");
+        details[AV1].setText(!available[AV1] ? "Unavailable on this Fire OS build" :
+            s[2+AV1*2].equals("failed") && selected[AV1] ? "Helper failed to start. Check the module log." :
+            "Shows 1080p AV1 with all 10 bits. Fire OS rounds it to 8.");
         values[FILTERS].setText((overrides == 0 ? "Default" : overrides + " changed") + "  ›");
         showRows();
         ready = true;

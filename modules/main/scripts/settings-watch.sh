@@ -25,6 +25,10 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
     if [ "$ENABLE_DV_BLACK_LEVEL" = 1 ]; then
         sh "$MODDIR/scripts/dvblack.sh" "$MODDIR" > "$MODDIR/video/dvblack.log" 2>&1 || touch "$MODDIR/video/dvblack.failed"
     fi
+    rm -f "$MODDIR/video/av1.failed"
+    if [ "$ENABLE_FULL_AV1_DEPTH" = 1 ]; then
+        sh "$MODDIR/scripts/av1.sh" "$MODDIR" > "$MODDIR/video/av1.log" 2>&1 || touch "$MODDIR/video/av1.failed"
+    fi
     rm -f "$MODDIR/video/dv-levels.failed"
     if [ "$ENABLE_DV_FILM_LEVELS" = 1 ]; then
         sh "$MODDIR/scripts/dv-levels.sh" "$MODDIR" > "$MODDIR/video/dv-levels.log" 2>&1 ||

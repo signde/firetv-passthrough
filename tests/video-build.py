@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as directory:
     for name in ('src/fel/ps7702/dvfel_sc2.c', 'modules/main/video/fel/ps7702/dvfel.ko',
                  'src/chroma/ftav_chroma.c', 'modules/main/video/chroma/ps7718/ftav_chroma.ko',
                  'src/hdr10/ftav_hdr10.c', 'modules/main/video/hdr10/ps7718/ftav_hdr10.ko',
+                 'src/av1/ftav_av1.c', 'modules/main/video/av1/ps7718/ftav_av1.ko',
                  'src/dvblack/ftav_dvblack.c', 'modules/main/video/dvblack/ps7718/ftav_dvblack.ko',
                  'src/dvlevels/ftav_dvlevels.c', 'modules/main/video/dvlevels/ps7718/ftav_dvlevels.ko'):
         path = temp/name

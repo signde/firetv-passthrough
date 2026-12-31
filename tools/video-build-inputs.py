@@ -11,6 +11,7 @@ PAYLOADS = [f'modules/main/video/fel/{profile}/dvfel.ko' for profile in ('ps7702
 PAYLOADS += [path.replace('/fel/', '/chroma/').replace('dvfel.ko', 'ftav_chroma.ko') for path in PAYLOADS]
 PAYLOADS += [f'modules/main/video/mvc3d/{profile}/mvc3d.ko' for profile in ('ps7718',)]
 PAYLOADS += [f'modules/main/video/hdr10/{profile}/ftav_hdr10.ko' for profile in ('ps7718',)]
+PAYLOADS += [f'modules/main/video/av1/{profile}/ftav_av1.ko' for profile in ('ps7718',)]
 PAYLOADS += [f'modules/main/video/dvblack/{profile}/ftav_dvblack.ko' for profile in ('ps7718',)]
 PAYLOADS += [f'modules/main/video/dvlevels/{profile}/ftav_dvlevels.ko' for profile in ('ps7718',)]
 
@@ -19,7 +20,7 @@ def digest(path):
 
 def current():
     paths = [ROOT/'tools/build-video.sh', ROOT/'tools/video-build-inputs.py']
-    for directory in ('src/fel', 'src/mvc3d', 'src/chroma', 'src/hdr10', 'src/dvblack', 'src/dvlevels'):
+    for directory in ('src/fel', 'src/mvc3d', 'src/chroma', 'src/hdr10', 'src/av1', 'src/dvblack', 'src/dvlevels'):
         for p in (ROOT/directory).rglob('*'):
             if not p.is_file() or 'node_modules' in p.parts or p.name == 'guard-local.ts':
                 continue

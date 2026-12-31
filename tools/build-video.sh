@@ -37,6 +37,16 @@ for profile in ps7718; do
     mkdir -p "modules/main/video/hdr10/$profile"
     cp src/hdr10/ftav_hdr10.ko "modules/main/video/hdr10/$profile/"
 done
+# AV1 bit depth helper (checked against the PS7718 decoder drivers only)
+for profile in ps7718; do
+    case "$profile" in ps7718) build=gazelle-fel-7718;; esac
+    docker run --rm -v "$GAZELLE_WORK:/workspace" -v "$PWD:/module-src" gazelle-fel-builder:local \
+      make -C /workspace/gazelle-fel-7702/source/kernel/amlogic/pop1g/5.4/common \
+      O="/workspace/$build/kbuild" ARCH=arm64 CC=clang LD=ld.lld HOSTCC=clang LLVM=1 \
+      CONFIG_AMLOGIC_LTO_CLANG= CONFIG_LTO= M=/module-src/src/av1 modules
+    mkdir -p "modules/main/video/av1/$profile"
+    cp src/av1/ftav_av1.ko "modules/main/video/av1/$profile/"
+done
 # Dolby Vision brightness helper (checked against the PS7718 Dolby library only)
 for profile in ps7718; do
     case "$profile" in ps7718) build=gazelle-fel-7718;; esac

@@ -354,7 +354,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
-        helper named by which (hdr10 or dvblack), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
+        helper named by which (hdr10, dvblack or av1), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair. levels: the Dolby Vision levels helper, the same way; self.levels has its
         pairs. lines: lines of config.sh. vc1 and hdmi_input: what scripts/vc1.sh and scripts/hdmi-input-rate.sh report;
         self.vc1 and self.hdmi_input have their pairs. usb: whether the
@@ -363,7 +363,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         before the module's first change. unreadable: Android's settings can't be read. chroma: the firmware's profile and
         the chroma helper: 'off', 'failed' or the options it runs with; self.chroma has the pairs for color position and
         the deinterlacing bypass for 4K and 1080p."""
-        setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL'}[which]
+        setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL',
+                       'av1': 'ENABLE_FULL_AV1_DEPTH'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
         modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
@@ -498,15 +499,14 @@ echo "$*" >> "$BASE/settings"'''),
         if extra_setting:
             self.assertEqual(fields[15:17], ['1', 'future'])
             del fields[15:17]
-        # The app reads 26 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 27 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
         # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output, its volume control, the HDMI
-        # input's rate and deinterlacing bypass for 1080p.
-        self.assertEqual(len(fields), 53)
-        self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
-        if which == 'dvblack':
-            self.helper, other = other, self.helper
-        self.assertEqual(other, ('0', 'unavailable'))
+        # input's rate, deinterlacing bypass for 1080p and full AV1 bit depth.
+        self.assertEqual(len(fields), 55)
+        pairs = {'hdr10': tuple(fields[27:29]), 'dvblack': tuple(fields[29:31]), 'av1': tuple(fields[53:55])}
+        self.helper = pairs.pop(which)
+        self.assertEqual(set(pairs.values()), {('0', 'unavailable')})
         self.levels = tuple(zip(fields[31:43:2], fields[32:43:2]))
         self.state = ','.join(fields)
         self.vc1 = tuple(fields[43:45])
@@ -605,6 +605,21 @@ echo "$*" >> "$BASE/settings"'''),
             got, _, config, _ = self.bridge(command, helper=helper, saved=saved, which='dvblack')
             self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
             self.assertEqual(config, re.sub('(?m)^ENABLE_DV_BLACK_LEVEL=.$', 'ENABLE_DV_BLACK_LEVEL=' + command[-1], main))
+
+    def test_settings_bridge_av1(self):
+        # Status: the saved choice, and whether the helper is at work.
+        for helper, saved, actual in ((None, 0, 'unavailable'), ('off', 0, '0'), ('off', 1, '0'), ('failed', 1, 'failed'),
+                                      ('on', 1, '1')):
+            result, *_ = self.bridge(helper=helper, saved=saved, which='av1')
+            self.assertEqual((result, self.helper), ('ok', (str(saved), actual)), (helper, saved))
+        # The switch loads the helper or wakes the loaded one, and changes only its own line.
+        main = (ROOT/'config.sh').read_text()
+        for helper, saved, command, result, actual in (
+                ('off', 0, 'avbits1', 'ok', '1'), ('failed', 1, 'avbits1', 'ok', '1'), ('broken', 0, 'avbits1', 'failed', 'failed'),
+                ('on', 1, 'avbits0', 'ok', '0'), ('on', 0, 'avbits1', 'ok', '1'), ('off', 1, 'avbits0', 'ok', '0')):
+            got, _, config, _ = self.bridge(command, helper=helper, saved=saved, which='av1')
+            self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
+            self.assertEqual(config, re.sub('(?m)^ENABLE_FULL_AV1_DEPTH=.$', 'ENABLE_FULL_AV1_DEPTH=' + command[-1], main))
 
     def test_settings_bridge_dolby_vision_levels(self):
         def expect(*actual_then_saved, option='saved'):
