@@ -37,7 +37,7 @@ manifest = dict((name, digest) for digest, name in
                 (line.split(maxsplit=1) for line in files['payload.sha256'].decode().splitlines()))
 for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', b'DISABLE_EDGE_SMOOTHING',
             b'ENABLE_CHROMA_POSITION', b'ENABLE_PROGRESSIVE_BYPASS', b'ENABLE_PROGRESSIVE_BYPASS_1080P',
-            b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_FULL_AV1_DEPTH', b'ENABLE_DV_BLACK_LEVEL',
+            b'ENABLE_HORIZONTAL_CHROMA', b'ENABLE_FULL_HDR10_DEPTH', b'ENABLE_FULL_AV1_DEPTH', b'ENABLE_DV_BLACK_LEVEL',
             b'ENABLE_DV_FILM_LEVELS', b'ENABLE_DV_LEVEL6'):
     assert key + b'=0' in files['config.sh'] and key in files['customize.sh']
 # Native-rate PCM is off by default and kept across updates.
@@ -136,7 +136,8 @@ assert b'pm list packages' not in files['scripts/chroma.sh']
 assert b'chmod 222 "$node"' in files['scripts/chroma.sh']
 assert b'__ratelimit(&starts)' in files['src/chroma/ftav_chroma.c']
 assert 'src/chroma/ftav_chroma.c' in manifest
-for name in ('scripts/hdr10.sh', 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko',
+for name in ('scripts/hchroma.sh', 'src/hchroma/ftav_hchroma.c', 'video/hchroma/ps7718/ftav_hchroma.ko',
+             'scripts/hdr10.sh', 'src/hdr10/ftav_hdr10.c', 'video/hdr10/ps7718/ftav_hdr10.ko',
              'scripts/av1.sh', 'src/av1/ftav_av1.c', 'video/av1/ps7718/ftav_av1.ko',
              'scripts/dvblack.sh', 'src/dvblack/ftav_dvblack.c', 'video/dvblack/ps7718/ftav_dvblack.ko'):
     assert name in manifest, name

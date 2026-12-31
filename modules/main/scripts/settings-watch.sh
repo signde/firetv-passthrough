@@ -17,6 +17,10 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
             sh "$MODDIR/scripts/chroma.sh" "$MODDIR" || touch "$MODDIR/video/chroma.failed"
         ) > "$MODDIR/video/chroma.log" 2>&1 &
     fi
+    rm -f "$MODDIR/video/hchroma.failed"
+    if [ "$ENABLE_HORIZONTAL_CHROMA" = 1 ]; then
+        sh "$MODDIR/scripts/hchroma.sh" "$MODDIR" > "$MODDIR/video/hchroma.log" 2>&1 || touch "$MODDIR/video/hchroma.failed"
+    fi
     rm -f "$MODDIR/video/hdr10.failed"
     if [ "$ENABLE_FULL_HDR10_DEPTH" = 1 ]; then
         sh "$MODDIR/scripts/hdr10.sh" "$MODDIR" > "$MODDIR/video/hdr10.log" 2>&1 || touch "$MODDIR/video/hdr10.failed"

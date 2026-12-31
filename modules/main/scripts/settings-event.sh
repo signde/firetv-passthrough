@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|avbits[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|avbits[01]|hchroma[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/scripts/usb-direct.sh"
@@ -37,6 +37,7 @@ if [ "$command" = status ] && [ -s "$MODDIR/updated-from-app" ]; then
 fi
 result=ok
 hdr10_live=/sys/module/ftav_hdr10/parameters/enabled
+hchroma_live=/sys/module/ftav_hchroma/parameters/enabled
 dvblack_live=/sys/module/ftav_dvblack/parameters/enabled
 av1_live=/sys/module/ftav_av1/parameters/enabled
 # The Dolby Vision levels helper takes its options while it runs.
@@ -53,6 +54,20 @@ case "$command" in
     chroma?) sed -i "s/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=${command#chroma}/" "$MODDIR/config.sh" || result=failed ;;
     skipdi?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=${command#skipdi}/" "$MODDIR/config.sh" || result=failed ;;
     skiphd?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=${command#skiphd}/" "$MODDIR/config.sh" || result=failed ;;
+    hchroma?)
+        # The helper starts and stops without a reboot. The next video follows it.
+        value=${command#hchroma}
+        if ! sed -i "s/^ENABLE_HORIZONTAL_CHROMA=.*/ENABLE_HORIZONTAL_CHROMA=$value/" "$MODDIR/config.sh"; then
+            result=failed
+        elif [ -f "$hchroma_live" ]; then
+            echo "$value" > "$hchroma_live" || result=failed
+        elif [ "$value" = 1 ]; then
+            rm -f "$MODDIR/video/hchroma.failed"
+            if ! sh "$MODDIR/scripts/hchroma.sh" "$MODDIR" > "$MODDIR/video/hchroma.log" 2>&1; then
+                touch "$MODDIR/video/hchroma.failed"
+                result=failed
+            fi
+        fi ;;
     hdrbits?)
         # The helper starts and stops at once, without a reboot.
         value=${command#hdrbits}
@@ -111,7 +126,9 @@ case "$command" in
     dvsix?) dv_set ENABLE_DV_LEVEL6 level6 "${command#dvsix}" || result=failed ;;
     defaults)
         sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' \
-            -e 's/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=0/' "$MODDIR/config.sh" || result=failed
+            -e 's/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=0/' \
+            -e 's/^ENABLE_HORIZONTAL_CHROMA=.*/ENABLE_HORIZONTAL_CHROMA=0/' "$MODDIR/config.sh" || result=failed
+        [ ! -f "$hchroma_live" ] || echo 0 > "$hchroma_live" || result=failed
         for key in $pq_options; do
             pq_change "$key" 0 || result=failed
         done ;;
@@ -308,6 +325,16 @@ if verify_video_device && [ -f "$MODDIR/video/av1/$FEL_PROFILE/ftav_av1.ko" ]; t
     fi
 fi
 state="$state,${ENABLE_FULL_AV1_DEPTH:-0},$av1"
+hchroma=unavailable
+if verify_video_device && [ -f "$MODDIR/video/hchroma/$FEL_PROFILE/ftav_hchroma.ko" ]; then
+    hchroma=0
+    if [ -f "$hchroma_live" ]; then
+        case "$(cat "$hchroma_live")" in Y|1) hchroma=1 ;; esac
+    elif [ -f "$MODDIR/video/hchroma.failed" ]; then
+        hchroma=failed
+    fi
+fi
+state="$state,${ENABLE_HORIZONTAL_CHROMA:-0},$hchroma"
 # Report the Magisk install choice separately from the positional settings.
 # Zygisk and PCM may be off even when the companion module is enabled.
 update_mode=single
