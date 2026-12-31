@@ -64,11 +64,11 @@ struct kprobe {
 	unsigned int offset, flags;
 	int (*pre_handler)(struct kprobe *kp, struct pt_regs *r);
 };
-static struct kprobe *attached[3];
+static struct kprobe *attached[5];
 static int attached_n;
 static int register_kprobes(struct kprobe **p, int n)
 {
-	assert(!attached_n && n > 0 && n <= 3);
+	assert(!attached_n && n > 0 && n <= 5);
 	memcpy(attached, p, n * sizeof(*p));
 	attached_n = n;
 	return 0;
@@ -91,11 +91,38 @@ static int misc_register(struct miscdevice *d) { (void)d; return 0; }
 static void misc_deregister(struct miscdevice *d) { (void)d; }
 static int copy_from_user(void *to, const void *from, size_t n) { memcpy(to, from, n); return 0; }
 static long probe_kernel_read(void *to, const void *from, size_t n) { memcpy(to, from, n); return 0; }
-static u32 driver[3][0x140];
+static u32 driver[5][0x140];
+static unsigned long register_code(const char *name);
 static unsigned long kallsyms_lookup_name(const char *name)
 {
-	return (unsigned long)driver[!strcmp(name, "vd1_set_dcu") ? 0 : !strcmp(name, "vdx_set_dcu") ? 1 : 2];
+	static const char *const names[] = { "vd1_set_dcu", "vdx_set_dcu", "dim_polic_is_bypass", "am_set_regmap", "cm_latch_process" };
+	int i;
+
+	if (!strncmp(name, "VSYNC_", 6))
+		return register_code(name);
+	for (i = 0; strcmp(name, names[i]); i++)
+		assert(i < 4);
+	return (unsigned long)driver[i];
 }
+#define pr_warn(text) ((void)0)
+
+/* the picture tables and the register the filter is in */
+enum { REG_TYPE_VCBUS = 10, REG_TYPE_OFFSET_VCBUS };
+#define am_reg_size 900
+struct am_reg_s { unsigned int type, addr, mask, val; };
+struct am_regs_s { unsigned int length; struct am_reg_s am_reg[am_reg_size]; };
+static u32 filter;
+static int filter_writes, naps;
+static bool in_picture, pictures_run = true;
+static u32 VSYNC_RD_MPEG_REG(u32 adr) { assert(in_picture && adr == 0x5077); return filter; }
+static int VSYNC_WR_MPEG_REG(u32 adr, u32 val) { assert(in_picture && adr == 0x5077); filter = val; filter_writes++; return 0; }
+static bool has_registers = true;
+static unsigned long register_code(const char *name)
+{
+	return !has_registers ? 0 : !strcmp(name, "VSYNC_RD_MPEG_REG") ? (uintptr_t)VSYNC_RD_MPEG_REG : (uintptr_t)VSYNC_WR_MPEG_REG;
+}
+static void picture(struct am_regs_s *table);
+static void msleep(int ms) { naps++; assert(ms <= 20 && naps <= 100); if (pictures_run) picture(NULL); }
 
 #include "helper.inc"
 
@@ -137,6 +164,129 @@ static bool skips(u32 type, u32 flag, u32 w, u32 h)
 #define H264 (VIDTYPE_VIU_NV21 | VIDTYPE_VIU_FIELD)
 #define PACKED (VIDTYPE_COMPRESS | VIDTYPE_SCATTER | VIDTYPE_VIU_FIELD)
 
+/* The driver's picture interrupt, with the table Fire OS has handed over, if any. */
+static bool probed(int (*handler)(struct kprobe *, struct pt_regs *), struct pt_regs *r)
+{
+	int i;
+
+	for (i = 0; i < attached_n; i++)
+		if (attached[i]->pre_handler == handler)
+			return !handler(attached[i], r);
+	return false;
+}
+static void picture(struct am_regs_s *table)
+{
+	struct pt_regs r = { .regs = { 0 } };
+	unsigned int i;
+
+	in_picture = true;
+	probed(before_picture, &r);
+	if (table) {
+		r.regs[20] = (uintptr_t)table;
+		probed(before_table, &r);
+		for (i = 0; i < table->length; i++)
+			if (table->am_reg[i].type == REG_TYPE_VCBUS && table->am_reg[i].addr == 0x5077)
+				filter = (filter & ~table->am_reg[i].mask) | (table->am_reg[i].val & table->am_reg[i].mask);
+	}
+	in_picture = false;
+}
+/* As in pq.db: the register's value sits among many others, with this mask. */
+static void load(u32 value)
+{
+	static struct am_regs_s table;
+	int i;
+
+	table.length = 213;
+	for (i = 0; i < 213; i++)
+		table.am_reg[i] = (struct am_reg_s){ REG_TYPE_VCBUS, 0x5000 + i, 0xffffffff, 0x20 };
+	table.am_reg[0x77].mask = 0x7feeeff;
+	table.am_reg[0x77].val = value;
+	picture(&table);
+	for (i = 0; i < 213; i++)
+		assert(i == 0x77 || table.am_reg[i].val == 0x20);	/* nothing else changes */
+}
+#define UHD_TABLE 0x29
+#define HD_TABLE 0x09
+
+static void test_filter(void)
+{
+	struct am_regs_s odd = { .length = 3, .am_reg = { { REG_TYPE_OFFSET_VCBUS, 0x5077, ~0u, 0x20 },
+		{ REG_TYPE_VCBUS, 0x5077, 0xf, 0x20 }, { REG_TYPE_VCBUS, 0x5078, ~0u, 0x20 } } };
+	struct pt_regs r = { .regs = { [20] = (uintptr_t)&odd } };
+	unsigned int i;
+
+	/* Not without its option, not without being asked, not for 1080p. The other options don't change. */
+	options = SIT | SKIP | SKIP_HD;
+	assert(ask(&player, NONE, FILTER, 3840, 2160) == -EOPNOTSUPP);
+	assert(!ask(&player, 2, SKIP | FILTER, 3840, 2160));
+	assert(attached_n == 2), filter = HD_TABLE, load(UHD_TABLE), picture(NULL);
+	assert(filter == UHD_TABLE), done();
+	options = FILTER;
+	assert(ask(&player, 2, SKIP, 3840, 2160) == -EOPNOTSUPP);
+	assert(ask(&player, NONE, SKIP | FILTER, 1920, 1080) == -EINVAL);
+	assert(ask(&player, NONE, FILTER, 1920, 1080) == -EINVAL);
+	assert(ask(&player, NONE, 8, 3840, 2160) == -EINVAL && ask(&player, NONE, 32 | FILTER, 3840, 2160) == -EINVAL);
+
+	/* Any color position, HDR10 or Dolby Vision, alone and with the others. */
+	for (i = 0; i <= 6; i++)
+		assert(!ask(&player, i == 6 ? NONE : (int)i, FILTER, 3840, 2160)), assert(attached_n == 2), done();
+	options = SIT | SKIP | SKIP_HD | FILTER;
+	assert(!ask(&player, 2, SKIP | FILTER, 3840, 2160)), assert(attached_n == 4), done();
+	assert(!ask(&player, 2, EL | FILTER, 3840, 2160)), assert(attached_n == 4), done();
+	options = FILTER;
+
+	/* A film: Fire OS loads the 4K table after the start, and its table for menus after the end. */
+	filter = HD_TABLE, filter_writes = naps = 0;
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	picture(NULL), assert(filter == HD_TABLE);
+	load(UHD_TABLE), assert(filter == HD_TABLE && filter_hits);
+	for (i = 0; i < 100; i++)
+		picture(NULL);
+	assert(filter == HD_TABLE && !filter_writes);
+	done(), assert(filter == UHD_TABLE && filter_writes == 1 && naps == 1);
+	picture(NULL), load(HD_TABLE), assert(filter == HD_TABLE);
+
+	/* The table for menus comes before the end: nothing to give back. */
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	load(UHD_TABLE), load(HD_TABLE), assert(filter == HD_TABLE);
+	filter_writes = naps = 0, done(), assert(filter == HD_TABLE && !filter_writes && !naps);
+
+	/* A second film without a new table, and one that ends with the 4K table still in place. */
+	load(UHD_TABLE), assert(filter == UHD_TABLE);
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	picture(NULL), assert(filter == HD_TABLE);
+	picture(NULL), assert(filter == HD_TABLE && filter_writes == 1);
+	load(UHD_TABLE), assert(filter == HD_TABLE);	/* the same table again */
+	done(), assert(filter == UHD_TABLE);
+
+	/* Other bits that a table changes stay as the table has them. */
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	load(0x2b), assert(filter == 0x0b);
+	done(), assert(filter == 0x2b);
+
+	/* Switched off in the driver while a film runs: given back at the next picture. */
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	picture(NULL), assert(filter == 0x0b);
+	options = SKIP, picture(NULL), assert(filter == 0x2b);
+	load(UHD_TABLE), assert(filter == UHD_TABLE), done();
+	options = FILTER;
+
+	/* No pictures at the end, the Cube may be asleep: the register is left alone, and the wait is short. */
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	picture(NULL), assert(filter == HD_TABLE);
+	pictures_run = false, naps = 0, done(), assert(filter == HD_TABLE && naps == 20);
+	pictures_run = true;
+	assert(!ask(&player, NONE, FILTER, 3840, 2160)), picture(NULL);
+	filter_writes = 0, done(), assert(filter == HD_TABLE && !filter_writes);	/* and nothing is owed from the last film */
+
+	/* Entries that only look like it, and a broken length. */
+	assert(!ask(&player, NONE, FILTER, 3840, 2160));
+	before_table(NULL, &r);
+	assert(odd.am_reg[0].val == 0x20 && odd.am_reg[1].val == 0x20 && odd.am_reg[2].val == 0x20);
+	odd.length = ~0u, before_table(NULL, &r);
+	done();
+}
+
 int main(void)
 {
 	static const struct { int w, h; bool ok; } sizes[] = {
@@ -146,11 +296,26 @@ int main(void)
 	};
 	unsigned int i, o;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < ARRAY_SIZE(sites); i++) {
 		memcpy((char *)driver[i] + sites[i].probe.offset - 4, sites[i].guard, sizeof(sites[i].guard));
 		memcpy((char *)driver[i] + sites[i].save_offset, &sites[i].save_vf, 4);
 	}
+	options = SKIP;
 	assert(!start());
+	/* Another firmware: without the filter's code the other options still work, and nothing is left if it was alone. */
+	for (i = 3; i < 5; i++) {
+		driver[i][sites[i].probe.offset / 4] ^= 1;
+		options = SIT | FILTER, assert(!start() && options == SIT);
+		options = FILTER, assert(start() == -ENODEV);
+		options = SKIP, assert(!start() && options == SKIP);
+		driver[i][sites[i].probe.offset / 4] ^= 1;
+	}
+	has_registers = false, options = SKIP | FILTER, assert(!start() && options == SKIP);
+	options = SKIP | FILTER, assert(ask(&player, 2, SKIP | FILTER, 3840, 2160) == -ENODEV && !attached_n);
+	has_registers = true, assert(!start() && options == (SKIP | FILTER));
+	driver[0][sites[0].probe.offset / 4] ^= 1;
+	assert(start() == -ENODEV);
+	driver[0][sites[0].probe.offset / 4] ^= 1;
 
 	/* Each option allows its own size, whatever else is on. */
 	for (o = 0; o < 16; o++) {
@@ -222,6 +387,8 @@ int main(void)
 		assert(match(&vf, &q, true, &half) && half);
 	}
 	done();
+	test_filter();
+	puts("PASS: the color noise filter is off for the player's 4K video only, and comes back after it");
 	puts("PASS: the chroma helper takes 1080p only for progressive, uncompressed frames, and leaves 4K as it was");
 	return 0;
 }
