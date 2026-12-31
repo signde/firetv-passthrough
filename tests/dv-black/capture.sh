@@ -2,7 +2,7 @@
 # Copies the top of the picture as it leaves the Cube 3's video processing (the "vdin1" capture block in the chip) while one of
 # the test videos plays. Works on Fire OS and on CoreELEC. Run as root on the Cube:
 #   sh capture.sh NAME dv|hdr10|sdr
-# The output has to be 2160p. hdr10 needs ftav_vdinraw-ps7718.ko next to this script (built from vdinraw/).
+# The output has to be 2160p, or 1080p for the videos of ../hd-deinterlacer (sdr). hdr10 needs ftav_vdinraw-ps7718.ko next to this script (built from vdinraw/).
 # Capture the SDR file first after a start-up: that puts the capture block's own HDR converter in its "leave as is" state.
 # Changes nothing lasting: everything set here is set back, and a reboot clears the rest.
 name=${1:-}; kind=${2:-}

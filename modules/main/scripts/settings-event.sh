@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/scripts/usb-direct.sh"
@@ -51,6 +51,7 @@ case "$command" in
     edge?) pq_change DISABLE_EDGE_SMOOTHING "${command#edge}" || result=failed ;;
     chroma?) sed -i "s/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=${command#chroma}/" "$MODDIR/config.sh" || result=failed ;;
     skipdi?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=${command#skipdi}/" "$MODDIR/config.sh" || result=failed ;;
+    skiphd?) sed -i "s/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=${command#skiphd}/" "$MODDIR/config.sh" || result=failed ;;
     hdrbits?)
         # The helper starts and stops at once, without a reboot.
         value=${command#hdrbits}
@@ -94,7 +95,8 @@ case "$command" in
     dvcrop?) dv_set ENABLE_DV_LEVEL5_CROPPED level5_cropped "${command#dvcrop}" || result=failed ;;
     dvsix?) dv_set ENABLE_DV_LEVEL6 level6 "${command#dvsix}" || result=failed ;;
     defaults)
-        sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' "$MODDIR/config.sh" || result=failed
+        sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' \
+            -e 's/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=0/' "$MODDIR/config.sh" || result=failed
         for key in $pq_options; do
             pq_change "$key" 0 || result=failed
         done ;;
@@ -212,16 +214,20 @@ fi
 state="$state,$ENABLE_AUDIO_OVERLAY,$overlay"
 chroma=unavailable
 bypass=unavailable
+bypass_hd=unavailable
 if [ "$pq_supported" = 1 ] && [ "$ENABLE_FEL" = 1 ] && [ -f "$MODDIR/video/chroma/$FEL_PROFILE/ftav_chroma.ko" ]; then
     chroma=0
     bypass=0
+    [ "$FEL_PROFILE" != ps7718 ] || bypass_hd=0
     if [ -c /dev/ftav_chroma ] && [ "$(stat -c %a /dev/ftav_chroma)" = 222 ]; then
-        case "$(cat /sys/module/ftav_chroma/parameters/options)" in
-            1) chroma=1 ;; 2) bypass=1 ;; 3) chroma=1; bypass=1 ;;
-        esac
+        options=$(cat /sys/module/ftav_chroma/parameters/options)
+        [ $((${options:-0} & 1)) = 0 ] || chroma=1
+        [ $((${options:-0} & 2)) = 0 ] || bypass=1
+        [ $((${options:-0} & 8)) = 0 ] || bypass_hd=1
     elif [ -f "$MODDIR/video/chroma.failed" ]; then
         chroma=failed
         bypass=failed
+        [ "$bypass_hd" = unavailable ] || bypass_hd=failed
     fi
 fi
 state="$state,$ENABLE_CHROMA_POSITION,$chroma,$ENABLE_PROGRESSIVE_BYPASS,$bypass"
@@ -276,6 +282,7 @@ state="$state,${ENABLE_USB_DIRECT:-0},$direct,${USB_VOLUME_CONTROL:-1},${usb#*,}
 input=unavailable
 if [ "$(getprop ro.product.device)" = gazelle ]; then input=$(sh "$MODDIR/scripts/hdmi-input-rate.sh" "$MODDIR" status); fi
 state="$state,${ENABLE_HDMI_INPUT_48K:-0},$input"
+state="$state,${ENABLE_PROGRESSIVE_BYPASS_1080P:-0},$bypass_hd"
 # Report the Magisk install choice separately from the positional settings.
 # Zygisk and PCM may be off even when the companion module is enabled.
 update_mode=single

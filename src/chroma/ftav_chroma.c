@@ -17,6 +17,7 @@
 #define SIT 1
 #define SKIP 2
 #define EL 4
+#define SKIP_HD 8 /* options only: allow SKIP for 1080p */
 #define PHASE 0x10f00
 #define EXCLUDED (VIDTYPE_TYPEMASK | VIDTYPE_MVC | VIDTYPE_VIU_422 | VIDTYPE_VIU_444 | \
 		  VIDTYPE_RGB_444 | VIDTYPE_PRE_INTERLACE | VIDTYPE_SEC_MD | VIDTYPE_V4L_EOS)
@@ -39,6 +40,20 @@ module_param(bypass_hits, ulong, 0400);
 static unsigned long long session;
 module_param(session, ullong, 0400);
 
+/* 1080p with its cropped and narrower sizes, but not 720p. */
+static bool is_hd(const struct request *q)
+{
+	u32 w = le16_to_cpu(q->width), h = le16_to_cpu(q->height);
+
+	return w > 0 && w <= 1920 && h <= 1088 && (w > 1280 || h > 720);
+}
+
+/* The option that has to be on before a player can skip the deinterlacer. */
+static unsigned int skip_option(const struct request *q)
+{
+	return is_hd(q) ? SKIP_HD : SKIP;
+}
+
 static bool match(struct vframe_s *vf, struct request *q, bool el, bool *half)
 {
 	u32 type = READ_ONCE(vf->type), flag = READ_ONCE(vf->flag);
@@ -48,6 +63,10 @@ static bool match(struct vframe_s *vf, struct request *q, bool el, bool *half)
 
 	if ((type & EXCLUDED) || (flag & (VFRAME_FLAG_VIDEO_DRM | VFRAME_FLAG_VIDEO_SECURE)))
 		return false;
+	/* The deinterlacer is right for compressed 1080p (10-bit HEVC, VP9).
+	 * Without it the video layer repeats the color sideways. */
+	if ((type & VIDTYPE_COMPRESS) && is_hd(q))
+		return false;
 	*half = el && x * 2 == w && y * 2 == h;
 	return *half || (x == w && y == h);
 }
@@ -56,7 +75,7 @@ static int before_di(struct kprobe *kp, struct pt_regs *r)
 {
 	union { u64 word; struct request q; } s = { .word = READ_ONCE(session) };
 	bool half;
-	if (!(s.q.flags & SKIP) || !(READ_ONCE(options) & SKIP))
+	if (!(s.q.flags & SKIP) || !(READ_ONCE(options) & skip_option(&s.q)))
 		return 0;
 	/* dim_polic_is_bypass already established progressive input. Only
 	 * change the local copy of bit 0 for this one decision (tbnz w9). */
@@ -135,10 +154,16 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 	w = le16_to_cpu(s.q.width);
 	h = le16_to_cpu(s.q.height);
 	if (s.q.version != 1 || s.q.reserved || (s.q.flags & ~(SKIP | EL)) ||
-	    (s.q.loc > 5 && s.q.loc != 255) || w < 3200 || w > 4096 || h < 240 || h > 2160 ||
+	    (s.q.loc > 5 && s.q.loc != 255) || w > 4096 || h < 240 || h > 2160 ||
+	    (w < 3200 && !is_hd(&s.q)) ||
 	    (w | h) & 1 || ((s.q.flags & EL) && (s.q.flags & SKIP)))
 		return -EINVAL;
-	if (!((options & SKIP) && (s.q.flags & SKIP)) &&
+	/* 1080p can only skip the deinterlacer, and only with vertically centered
+	 * color: that is where the video layer puts it. The deinterlacer's own
+	 * place is the one for top. */
+	if (is_hd(&s.q) && (s.q.flags != SKIP || (s.q.loc > 1 && s.q.loc != 255)))
+		return -EINVAL;
+	if (!((options & skip_option(&s.q)) && (s.q.flags & SKIP)) &&
 	    !((options & SIT) && s.q.loc >= 2 && s.q.loc <= 5))
 		return -EOPNOTSUPP;
 	mutex_lock(&lock);
@@ -152,7 +177,7 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 		for (i = 0; i < ARRAY_SIZE(sites); i++) {
 			struct kprobe *probe = &sites[i].probe;
 			if (probe->pre_handler == before_di) {
-				if (!(options & SKIP) || !(s.q.flags & SKIP))
+				if (!(options & skip_option(&s.q)) || !(s.q.flags & SKIP))
 					continue;
 			} else if (!(options & SIT) || s.q.loc < 2 || s.q.loc > 5 ||
 				   (probe->offset == 0x4c0 && !(s.q.flags & EL))) {

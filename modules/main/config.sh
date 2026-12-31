@@ -43,6 +43,9 @@ DISABLE_EDGE_SMOOTHING=0
 # Experimental. Reboot after changing. Only active during participating player sessions.
 ENABLE_CHROMA_POSITION=0
 ENABLE_PROGRESSIVE_BYPASS=0
+# PS7718 only. 1: let players skip the deinterlacer for progressive 1080p H.264, 8-bit HEVC, AV1 and MPEG-2, where
+# it moves the color half a line up. Change in Fire TV AV (Allow deinterlacer bypass for 1080p), or here, and reboot.
+ENABLE_PROGRESSIVE_BYPASS_1080P=0
 # PS7718 only. 1: send HDR10 and HLG over HDMI as 4:2:2 with 12 bits. For a Dolby Vision display Fire OS
 # picks an 8-bit format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
 ENABLE_FULL_HDR10_DEPTH=0
