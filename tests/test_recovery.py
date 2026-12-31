@@ -58,6 +58,26 @@ done
     def test_unavailable_hal_is_bounded(self):
         self.assertEqual(self.run_shell('touch unavailable; reconcile AudioRestart; wc -l < writes; cat clock').split(), ['0','60'])
 
+    def test_mode_held_for_the_hdmi_input(self):
+        held = 'getprop() { if [ "$1" = ro.product.device ]; then echo "${DEVICE:-gazelle}"; else echo "$PROPERTY"; fi; }; timeout() { cat clock >> writes; return "$SET"; }; '
+        for reason, answer, prop, result, note in [
+                ('Boot', '5', '6', 0, 'BYPASS follows when it closes'),
+                ('Resume', '5', '5', 0, 'checks failed'),
+                ('AudioRestart', '5', '6', 1, 'checks failed')]:
+            self.assertIn(note, self.run_shell(
+                f'PROPERTY={prop}; SET={result}; {held} reconcile {reason}; tail -1 dolby.log'), (reason, answer, prop))
+        # No answer from the HAL: the property can be from before it stopped.
+        self.assertIn('checks failed', self.run_shell(
+            f'PROPERTY=6; SET=0; {held} touch unavailable; reconcile AudioRestart; tail -1 dolby.log'))
+
+        # aparam can abort on its way out: one set that succeeded is enough.
+        self.assertIn('BYPASS follows', self.run_shell(
+            f'PROPERTY=6; {held} timeout() {{ cat clock >> writes; [ "$(cat clock)" = 0 ] || return 134; }}; '
+            'reconcile Boot; tail -1 dolby.log'))
+        # Only the Cube 3's HAL is known to do this.
+        self.assertIn('checks failed', self.run_shell(
+            f'DEVICE=karat; PROPERTY=6; SET=0; {held} reconcile Boot; tail -1 dolby.log'))
+
     def test_disable_cancels_followups(self):
         self.assertEqual(self.run_shell('touch disable_at_5; reconcile AudioRestart || echo Cancelled; cat writes').splitlines(), ['Cancelled','0'])
 

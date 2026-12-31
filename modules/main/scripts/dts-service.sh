@@ -3,6 +3,7 @@
 : "${MODDIR:?Run through the module service.sh}"
 . "$MODDIR/verify-firmware.sh"
 . "$MODDIR/scripts/native-rate-pcm.sh"
+. "$MODDIR/scripts/recovery.sh"
 umask 077
 exec 9>/dev/firetv_dtshd.lock
 flock -n 9 || exit 0
@@ -83,8 +84,16 @@ while enabled; do
     current=$(mode)
     if [ "$current" != 6 ]; then
         log "HAL startup: applying required HDMI BYPASS (observed '$current')."
-        timeout 5 "$APARAM" set 0 hdmi_format=6 >> "$MODDIR/dts.log" 2>&1
-        current=$(mode)
+        for try in 1 2; do
+            timeout 5 "$APARAM" set 0 hdmi_format=6 >> "$MODDIR/dts.log" 2>&1
+            result=$?
+            current=$(mode)
+            [ "$result" != 0 ] && [ -n "$current" ] && [ "$current" != 6 ] || break
+        done
+        if [ "$result" = 0 ] && bypass_held "$current"; then
+            log "The HDMI input is open: BYPASS follows when it closes."
+            current=6
+        fi
     fi
     [ "$current" = 6 ] || { log "BYPASS readback failed."; status "BYPASS_FAILED"; exit 1; }
     [ "$(pidof "$AUDIO_SERVICE")" = "$pid" ] || continue

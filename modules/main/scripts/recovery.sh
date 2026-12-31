@@ -13,6 +13,14 @@ wait_enabled() {
     enabled
 }
 
+# While the HDMI input plays through a USB DAC, the Cube 3's HAL keeps the mode it has and answers with that. It has
+# written a new one to this property by then, but doesn't change to it when the input closes: after_input sets it then.
+# $1: the answer after a set that succeeded. (aparam now and then aborts on its way out, so callers try more than once.)
+bypass_held() {
+    [ -n "$1" ] && [ "$1" != 6 ] && [ "$(getprop ro.product.device)" = gazelle ] &&
+        [ "$(getprop vendor.media.audio.hal.hdmi.format)" = 6 ]
+}
+
 reconcile() {
     reason=$1
     case "$reason" in
@@ -26,6 +34,8 @@ reconcile() {
             ;;
     esac
     mode=
+    accepted=
+    HELD=
     # No infinite retries if the HAL is unavailable or rejects the setting.
     for delay in $delays; do
         wait_enabled "$delay" || return 1
@@ -38,15 +48,45 @@ reconcile() {
             log "$reason: applying BYPASS; observed hdmi_format=$mode"
             timeout 5 /system/bin/aparam set 0 hdmi_format=6 >> "$MODDIR/dolby.log" 2>&1
             result=$?
+            [ "$result" != 0 ] || accepted=1
             mode=$(read_mode)
             log "$reason: set exit=$result; readback hdmi_format='$mode'"
         fi
     done
     if [ "$mode" = 6 ]; then
         log "$reason checks complete: hdmi_format=6. Waiting for an event."
+    elif [ -n "$accepted" ] && bypass_held "$mode"; then
+        HELD=1
+        log "$reason checks complete: the HDMI input is open, BYPASS follows when it closes. Waiting for an event."
     else
         log "$reason checks failed: mode='$mode'. Will retry on the next event."
     fi
+}
+
+# Sets BYPASS once the HDMI input closes. The HAL records the input from capture devices of the sound card, and Linux
+# reports when they are closed, so nothing asks the HAL until then. If that fails, the next wake checks again.
+# $1: a name for the pipe.
+after_input() {
+    INPUT_EVENTS=$1
+    INPUT_WATCH=
+    UNWATCHED='The HDMI input cannot be watched. BYPASS is checked again on the next event.'
+    trap '[ -z "$INPUT_WATCH" ] || kill "$INPUT_WATCH" 2>/dev/null; rm -f "$INPUT_EVENTS"' EXIT
+    trap 'exit 0' HUP INT TERM
+    set --
+    for device in /dev/snd/pcmC0D*c; do
+        [ ! -e "$device" ] || set -- "$@" "$device:w0"
+    done
+    [ "$#" -gt 0 ] && rm -f "$INPUT_EVENTS" && mkfifo "$INPUT_EVENTS" || { log "$UNWATCHED"; exit 1; }
+    inotifyd - "$@" > "$INPUT_EVENTS" 2>/dev/null &
+    INPUT_WATCH=$!
+    {
+        # Checked once the watch is on, as the input can have closed before, and at each close.
+        wait_enabled 1 || exit 0
+        while reconcile HdmiInput && [ -n "$HELD" ]; do
+            IFS= read -r event || { log "$UNWATCHED"; exit 1; }
+        done
+    } < "$INPUT_EVENTS"
+    exit 0
 }
 
 # logcat brief format retains tags, so unrelated numeric events cannot look
