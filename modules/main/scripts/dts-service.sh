@@ -84,16 +84,22 @@ while enabled; do
     current=$(mode)
     if [ "$current" != 6 ]; then
         log "HAL startup: applying required HDMI BYPASS (observed '$current')."
-        for try in 1 2; do
+        # A second try on the Cube 3 only: aparam now and then aborts there on its way out, and the HDMI input can be
+        # closing or changing format at that moment.
+        tries=1
+        [ "$(getprop ro.product.device)" != gazelle ] || tries=2
+        while :; do
             timeout 5 "$APARAM" set 0 hdmi_format=6 >> "$MODDIR/dts.log" 2>&1
             result=$?
             current=$(mode)
-            [ "$result" != 0 ] && [ -n "$current" ] && [ "$current" != 6 ] || break
+            if [ "$result" = 0 ] && bypass_held "$current"; then
+                log "The HDMI input is open: BYPASS follows when it closes."
+                current=6
+            fi
+            tries=$((tries - 1))
+            [ -n "$current" ] && [ "$current" != 6 ] && [ "$tries" -gt 0 ] || break
+            pause_enabled 1 || exit 0
         done
-        if [ "$result" = 0 ] && bypass_held "$current"; then
-            log "The HDMI input is open: BYPASS follows when it closes."
-            current=6
-        fi
     fi
     [ "$current" = 6 ] || { log "BYPASS readback failed."; status "BYPASS_FAILED"; exit 1; }
     [ "$(pidof "$AUDIO_SERVICE")" = "$pid" ] || continue

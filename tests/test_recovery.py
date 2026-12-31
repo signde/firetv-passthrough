@@ -11,8 +11,9 @@ class RecoveryTests(unittest.TestCase):
     def run_shell(self, script):
         with tempfile.TemporaryDirectory() as d:
             prelude = '''
-. "$RECOVERY"
+sed "s#/proc/#$PWD/#" "$RECOVERY" > recovery.sh; . ./recovery.sh
 MODDIR=$PWD
+input() { mkdir -p asound/card0/pcm1c/sub0; echo "$1" > asound/card0/pcm1c/sub0/status; }
 printf 5 > mode
 echo 0 > clock
 : > writes
@@ -59,7 +60,7 @@ done
         self.assertEqual(self.run_shell('touch unavailable; reconcile AudioRestart; wc -l < writes; cat clock').split(), ['0','60'])
 
     def test_mode_held_for_the_hdmi_input(self):
-        held = 'getprop() { if [ "$1" = ro.product.device ]; then echo "${DEVICE:-gazelle}"; else echo "$PROPERTY"; fi; }; timeout() { cat clock >> writes; return "$SET"; }; '
+        held = 'input "state: RUNNING"; getprop() { if [ "$1" = ro.product.device ]; then echo "${DEVICE:-gazelle}"; else echo "$PROPERTY"; fi; }; timeout() { cat clock >> writes; return "$SET"; }; '
         for reason, answer, prop, result, note in [
                 ('Boot', '5', '6', 0, 'BYPASS follows when it closes'),
                 ('Resume', '5', '5', 0, 'checks failed'),
@@ -70,13 +71,28 @@ done
         self.assertIn('checks failed', self.run_shell(
             f'PROPERTY=6; SET=0; {held} touch unavailable; reconcile AudioRestart; tail -1 dolby.log'))
 
+        # Nor without the input: the property stays when it closes, and when the HAL restarts.
+        for state in ['input closed', 'rm -r asound']:
+            self.assertIn('checks failed', self.run_shell(
+                f'PROPERTY=6; SET=0; {held} {state}; reconcile AudioRestart; tail -1 dolby.log'), state)
+
+        # Once the HAL holds it back, more sets are no use.
+        self.assertEqual(self.run_shell(f'PROPERTY=6; SET=0; {held} reconcile Boot; cat writes').split(), ['0'])
+
         # aparam can abort on its way out: one set that succeeded is enough.
         self.assertIn('BYPASS follows', self.run_shell(
-            f'PROPERTY=6; {held} timeout() {{ cat clock >> writes; [ "$(cat clock)" = 0 ] || return 134; }}; '
+            f'PROPERTY=6; {held} timeout() {{ cat clock >> writes; [ "$(cat clock)" != 0 ] || return 134; }}; '
             'reconcile Boot; tail -1 dolby.log'))
         # Only the Cube 3's HAL is known to do this.
         self.assertIn('checks failed', self.run_shell(
             f'DEVICE=karat; PROPERTY=6; SET=0; {held} reconcile Boot; tail -1 dolby.log'))
+
+    def test_after_the_input_one_set_is_enough(self):
+        self.assertEqual(self.run_shell('reconcile HdmiInput; cat writes; cat clock').split(), ['0', '0'])
+        # Unless it doesn't take.
+        self.assertEqual(self.run_shell(
+            'timeout() { cat clock >> writes; [ "$(cat clock)" = 0 ] || echo 6 > mode; }; sleep() { echo $(($(cat clock)+$1)) > clock; }; '
+            'reconcile HdmiInput; cat writes; cat clock').split(), ['0', '5', '5'])
 
     def test_disable_cancels_followups(self):
         self.assertEqual(self.run_shell('touch disable_at_5; reconcile AudioRestart || echo Cancelled; cat writes').splitlines(), ['Cancelled','0'])
