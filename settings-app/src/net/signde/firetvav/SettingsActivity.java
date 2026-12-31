@@ -18,13 +18,14 @@ public final class SettingsActivity extends Activity {
     private static final int LIME = 0xffc2f36a, LIGHT = 0xffeef3e9, MUTED = 0xffaab4ab;
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
         HDR10 = 13, DVBLACK = 14, LEVELS = 15, LEVEL5 = 16, LEVEL5_MENU = 17, LEVEL5_SUBTITLE = 18, LEVEL5_CROPPED = 19,
-        LEVEL6 = 20, VC1 = 21, USB = 22, USB_VOLUME = 23, FILTERS = 24, RESET = 25, UPDATES = 26;
+        LEVEL6 = 20, VC1 = 21, USB = 22, USB_VOLUME = 23, HDMI_INPUT = 24,
+        FILTERS = 25, RESET = 26, UPDATES = 27;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
         "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc",
-        "usb", "usbvol"};
+        "usb", "usbvol", "hdmiin"};
     // The rows from top to bottom.
-    private static final int[] ORDER = {0, 1, 2, 3, 4, 5, 6, PCM, MONO, HANDOFF, USB, USB_VOLUME, OVERLAY, CHROMA, BYPASS,
-        HDR10, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
+    private static final int[] ORDER = {0, 1, 2, 3, 4, 5, 6, PCM, MONO, HANDOFF, USB, USB_VOLUME, HDMI_INPUT, OVERLAY,
+        CHROMA, BYPASS, HDR10, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM", "Mono movie tracks", "Release when needed",
@@ -33,6 +34,7 @@ public final class SettingsActivity extends Activity {
         "Restore DV levels", "Level 5 (black bars)", "Clear level 5 for menus",
         "Clear level 5 for subtitles", "Auto level 5 for cropped video", "Level 6 (HDR10 values)",
         "Enable VC-1 decoder", "Direct USB DAC output", "USB DAC volume control",
+        "HDMI input at 48 kHz",
         "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
@@ -235,6 +237,12 @@ public final class SettingsActivity extends Activity {
                 "Reboot to apply. Always at full level then:\nturn the amplifier down first, and don’t use headphones.") :
             selected[USB_VOLUME] ? "The remote’s volume buttons change the DAC’s level only.\nStarts low when switched on." :
             "Line output, always at full level. Not for headphones.");
+        String input = s[2+HDMI_INPUT*2];
+        details[HDMI_INPUT].setText(!available[HDMI_INPUT] ? "Unavailable on this Fire OS build" :
+            input.equals("failed") && selected[HDMI_INPUT] ? "Could not start. Check the module log." :
+            !input.equals(s[1+HDMI_INPUT*2]) && !input.equals("failed") ? "Reboot to apply" :
+            selected[HDMI_INPUT] ? "A USB DAC gets the full sound of the HDMI input" :
+            "Fire OS uses 8 kHz with many USB DACs, and most of the sound is lost");
         String overlay = s[2+OVERLAY*2];
         details[OVERLAY].setText(overlay.equals("starting") ? "Connecting to Amazon’s monitor…" :
             overlay.equals("failed") ? "Could not attach. Restart Developer Tools." :

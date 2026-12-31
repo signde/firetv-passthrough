@@ -350,13 +350,14 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
     def bridge(self, command='status', device='gazelle', setting=0, prop=None, runtime=(), companion=False,
                zygisk=1, mono=0, handoff=0, companion_files=(), pending=False, library=True, overlay=None,
                helper=None, saved=0, which='hdr10', levels=None, lines=(), vc1='unavailable',
-               usb='none', before=None, unreadable='', extra_setting=False):
+               hdmi_input='unavailable', usb='none', before=None, unreadable='', extra_setting=False):
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
         helper named by which (hdr10 or dvblack), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair. levels: the Dolby Vision levels helper, the same way; self.levels has its
-        pairs. lines: lines of config.sh. vc1: what scripts/vc1.sh reports; self.vc1 has its pair. usb: whether the
+        pairs. lines: lines of config.sh. vc1 and hdmi_input: what scripts/vc1.sh and scripts/hdmi-input-rate.sh report;
+        self.vc1 and self.hdmi_input have their pairs. usb: whether the
         USB drivers are known ones (known), and direct output is on since boot (on, line: as a line output); self.usb has
         the pairs for it and its volume, self.usb_volume what was saved for it. before: the saved volumes of a USB DAC
         before the module's first change. unreadable: Android's settings can't be read."""
@@ -434,6 +435,8 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         (ftav/'scripts/vc1.sh').write_text(f'[ "$2" = status ] && echo {vc1}\n')
         (ftav/'vc1').mkdir()
         (ftav/'vc1/failed').touch()
+        (ftav/'scripts/hdmi-input-rate.sh').write_text(f'[ "$2" = status ] && echo {hdmi_input}\n')
+        (ftav/'hdmi-input-rate.failed').touch()
         for name in runtime:
             (state/name).touch()
         if companion:
@@ -480,10 +483,11 @@ echo "$*" >> "$BASE/settings"'''),
         if extra_setting:
             self.assertEqual(fields[15:17], ['1', 'future'])
             del fields[15:17]
-        # The app reads 24 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 25 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
-        # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output and its volume control.
-        self.assertEqual(len(fields), 49)
+        # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output, its volume control and the
+        # HDMI input's rate.
+        self.assertEqual(len(fields), 51)
         self.helper, other = tuple(fields[27:29]), tuple(fields[29:31])
         if which == 'dvblack':
             self.helper, other = other, self.helper
@@ -493,6 +497,8 @@ echo "$*" >> "$BASE/settings"'''),
         self.vc1 = tuple(fields[43:45])
         self.vc1_failed = (ftav/'vc1/failed').exists()
         self.usb = (tuple(fields[45:47]), tuple(fields[47:49]))
+        self.hdmi_input = tuple(fields[49:51])
+        self.hdmi_input_failed = (ftav/'hdmi-input-rate.failed').exists()
         self.usb_volume = (base/'settings').read_text().splitlines() if (base/'settings').exists() else None
         self.assertEqual((ftav/'usb-volume').exists(), self.usb_volume is None)
         self.assertEqual(fields[7:15], ['0', 'unavailable'] * 4)
@@ -842,6 +848,31 @@ disable_legacy_modules "$ADB_ROOT"
         self.assertEqual((self.vc1, self.vc1_failed), (('1', 'failed'), True))
         self.bridge('status', device='karat', vc1='1')
         self.assertEqual(self.vc1, ('0', 'unavailable'))
+
+    def test_hdmi_input_setting(self):
+        # Off, on, and off again. Only a new choice clears an earlier failure.
+        for command, state, setting, failed in (('status', '0', '0', True), ('hdmiin1', '0', '1', False),
+                                                ('hdmiin0', '1', '0', False), ('ac40', '0', '0', True)):
+            result, _, config, _ = self.bridge(command, hdmi_input=state)
+            self.assertEqual((result, self.hdmi_input, self.hdmi_input_failed), ('ok', (setting, state), failed), command)
+            self.assertIn(f'\nENABLE_HDMI_INPUT_48K={setting}\n', config)
+        self.bridge('status', hdmi_input='failed', lines=['ENABLE_HDMI_INPUT_48K=1'])
+        self.assertEqual((self.hdmi_input, self.hdmi_input_failed), (('1', 'failed'), True))
+        self.bridge('status', device='karat', hdmi_input='1')
+        self.assertEqual(self.hdmi_input, ('0', 'unavailable'))
+
+    def test_hdmi_input_starts_early_when_on(self):
+        # Before the MVC part, which ends the script when it is off. A failure does not stop the rest.
+        (self.module/'post-fs-data.sh').write_bytes((ROOT/'post-fs-data.sh').read_bytes())
+        ran = self.base/'input-start'
+        (self.module/'scripts/hdmi-input-rate.sh').write_text(f'echo "$1 $2" >> "{ran}"\nexit 1\n')
+        (self.module/'scripts/usb-direct.sh').write_text('usb_direct_start() { echo next; }\nusb_direct_companion() { :; }\n')
+        for device, setting, started in (('gazelle', 1, True), ('gazelle', 0, False), ('karat', 1, False)):
+            ran.unlink(missing_ok=True)
+            (self.module/'config.sh').write_text(f'ENABLE_MVC3D=0\nENABLE_HDMI_INPUT_48K={setting}\n')
+            result = self.run_shell('. "$MODPATH/post-fs-data.sh"', TEST_DEVICE=device)
+            self.assertEqual((result.returncode, result.stdout), (0, 'next\n'), result.stderr)
+            self.assertEqual(ran.read_text() if ran.exists() else '', f'{self.module} start\n' if started else '')
 
     def test_vc1_start_mark(self):
         # The mark goes once Android is up, and stays when the module is off.

@@ -11,6 +11,7 @@ Look up your [exact build](firmware.md) first. “Earlier Cube” covers builds 
 | [Picture filters](../video/filters.md) | By driver | By driver | No |
 | [Native-rate PCM](../audio/native-rate-pcm.md) | By audio driver | Yes | No |
 | [Direct USB DAC](../audio/usb-dac.md) | No | Yes | No |
+| [HDMI input at 48 kHz](../audio/hdmi-input.md) | No | Yes | No |
 | [Full HDR10 and HLG bit depth](../video/hdr10.md) | No | Yes | No |
 | [Dolby Vision brightness](../video/brightness.md) | No | Yes | No |
 | [Restore DV levels](../video/levels.md) | No | Yes | No |

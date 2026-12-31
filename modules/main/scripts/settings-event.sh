@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/scripts/usb-direct.sh"
@@ -120,6 +120,9 @@ case "$command" in
         fi ;;
     usb?) usb_direct_set "$MODDIR" ENABLE_USB_DIRECT "${command#usb}" || result=failed ;;
     usbvol?) usb_direct_set "$MODDIR" USB_VOLUME_CONTROL "${command#usbvol}" || result=failed ;;
+    # Choosing again also clears an earlier failure.
+    hdmiin?) sed -i "s/^ENABLE_HDMI_INPUT_48K=.*/ENABLE_HDMI_INPUT_48K=${command#hdmiin}/" "$MODDIR/config.sh" &&
+        rm -f "$MODDIR/hdmi-input-rate.failed" || result=failed ;;
     mono?)
         # The mono setting belongs to the Zygisk companion module.
         if [ -f "$companion/config.sh" ]; then
@@ -269,6 +272,10 @@ if [ "$direct" = 1 ] && { [ ! -f "$companion/usb-direct" ] || { [ "$native" != e
     direct=nocompanion
 fi
 state="$state,${ENABLE_USB_DIRECT:-0},$direct,${USB_VOLUME_CONTROL:-1},${usb#*,}"
+# The HDMI input: 1 while it runs at 48 kHz, since the last start.
+input=unavailable
+if [ "$(getprop ro.product.device)" = gazelle ]; then input=$(sh "$MODDIR/scripts/hdmi-input-rate.sh" "$MODDIR" status); fi
+state="$state,${ENABLE_HDMI_INPUT_48K:-0},$input"
 # Report the Magisk install choice separately from the positional settings.
 # Zygisk and PCM may be off even when the companion module is enabled.
 update_mode=single

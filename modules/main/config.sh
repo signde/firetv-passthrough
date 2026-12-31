@@ -30,6 +30,9 @@ ENABLE_USB_DIRECT=0
 # line output, always at full level. Turn the amplifier down first. The DAC's own volume is never changed. Change in
 # Fire TV AV, or run scripts/usb-direct.sh volume or line; then reboot.
 USB_VOLUME_CONTROL=1
+# Sound of the HDMI input to a USB DAC (Cube 3, PS7718.5826N only). 1: the HDMI input always runs at 48 kHz. Fire OS opens it at
+# 8 kHz with many USB DACs, and most of the sound is lost. Change in Fire TV AV, then reboot.
+ENABLE_HDMI_INPUT_48K=0
 # Show active audio in Amazon Developer Tools > Advanced Options (Cube 3 only).
 ENABLE_AUDIO_OVERLAY=0
 # Cube 3 picture filters. 0 leaves the Fire OS setting alone at startup.

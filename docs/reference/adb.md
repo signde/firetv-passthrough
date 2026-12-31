@@ -60,6 +60,18 @@ adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh 
 adb shell "su -c 'sh /data/adb/modules/firetv_passthrough/scripts/usb-direct.sh volume'"
 ```
 
+## HDMI input at 48 kHz
+
+Run one of these commands, then `adb reboot`.
+
+```sh
+# The HDMI input always runs at 48 kHz
+adb shell "su -c 'sed -i s/^ENABLE_HDMI_INPUT_48K=0/ENABLE_HDMI_INPUT_48K=1/ /data/adb/modules/firetv_passthrough/config.sh'"
+
+# Fire OS chooses the rate (default)
+adb shell "su -c 'sed -i s/^ENABLE_HDMI_INPUT_48K=1/ENABLE_HDMI_INPUT_48K=0/ /data/adb/modules/firetv_passthrough/config.sh'"
+```
+
 ## Mono movie tracks
 
 Restart the player after changing the setting.

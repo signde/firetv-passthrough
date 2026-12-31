@@ -14,6 +14,9 @@ fi
 if [ "${ENABLE_VC1_DECODER:-0}" = 1 ] && [ "$(getprop ro.product.device)" = gazelle ]; then
     sh "$MODDIR/scripts/vc1.sh" "$MODDIR" start
 fi
+if [ "${ENABLE_HDMI_INPUT_48K:-0}" = 1 ] && [ "$(getprop ro.product.device)" = gazelle ]; then
+    sh "$MODDIR/scripts/hdmi-input-rate.sh" "$MODDIR" start
+fi
 if [ "${HIDE_REMOTE_PROMPT:-0}" = 1 ] && [ "$(getprop ro.product.device)" = gazelle ]; then
     . "$MODDIR/scripts/remote-prompt.sh"
     remote_apply 1 || log -t FireTVAV "Could not suppress the automatic remote prompt"

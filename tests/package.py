@@ -42,6 +42,7 @@ for key in (b'DISABLE_DEBLOCKING', b'ENABLE_TEMPORAL_NR', b'ENABLE_SHARPENING', 
 # Native-rate PCM is off by default and kept across updates.
 assert b'\nENABLE_NATIVE_RATE_PCM=0\n' in files['config.sh'] and b'ENABLE_NATIVE_RATE_PCM' in files['customize.sh']
 assert b'\nENABLE_VC1_DECODER=0\n' in files['config.sh'] and b'ENABLE_VC1_DECODER' in files['customize.sh']
+assert b'\nENABLE_HDMI_INPUT_48K=0\n' in files['config.sh'] and b'ENABLE_HDMI_INPUT_48K' in files['customize.sh']
 assert b'\nENABLE_USB_DIRECT=0\n' in files['config.sh'] and b'ENABLE_USB_DIRECT' in files['customize.sh']
 assert b'\nUSB_VOLUME_CONTROL=1\n' in files['config.sh'] and b'USB_VOLUME_CONTROL' in files['customize.sh']
 # No Zygisk library: Magisk skips a module with a zygisk folder while Zygisk is off. It is the companion's.
