@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|avbits[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/scripts/usb-direct.sh"
@@ -38,6 +38,7 @@ fi
 result=ok
 hdr10_live=/sys/module/ftav_hdr10/parameters/enabled
 dvblack_live=/sys/module/ftav_dvblack/parameters/enabled
+av1_live=/sys/module/ftav_av1/parameters/enabled
 # The Dolby Vision levels helper takes its options while it runs.
 dv_live=/sys/module/ftav_dvlevels/parameters
 dv_set() {
@@ -63,6 +64,20 @@ case "$command" in
             rm -f "$MODDIR/video/hdr10.failed"
             if ! sh "$MODDIR/scripts/hdr10.sh" "$MODDIR" > "$MODDIR/video/hdr10.log" 2>&1; then
                 touch "$MODDIR/video/hdr10.failed"
+                result=failed
+            fi
+        fi ;;
+    avbits?)
+        # The helper starts and stops without a reboot. The next video follows it.
+        value=${command#avbits}
+        if ! sed -i "s/^ENABLE_FULL_AV1_DEPTH=.*/ENABLE_FULL_AV1_DEPTH=$value/" "$MODDIR/config.sh"; then
+            result=failed
+        elif [ -f "$av1_live" ]; then
+            echo "$value" > "$av1_live" || result=failed
+        elif [ "$value" = 1 ]; then
+            rm -f "$MODDIR/video/av1.failed"
+            if ! sh "$MODDIR/scripts/av1.sh" "$MODDIR" > "$MODDIR/video/av1.log" 2>&1; then
+                touch "$MODDIR/video/av1.failed"
                 result=failed
             fi
         fi ;;
@@ -283,6 +298,16 @@ input=unavailable
 if [ "$(getprop ro.product.device)" = gazelle ]; then input=$(sh "$MODDIR/scripts/hdmi-input-rate.sh" "$MODDIR" status); fi
 state="$state,${ENABLE_HDMI_INPUT_48K:-0},$input"
 state="$state,${ENABLE_PROGRESSIVE_BYPASS_1080P:-0},$bypass_hd"
+av1=unavailable
+if verify_video_device && [ -f "$MODDIR/video/av1/$FEL_PROFILE/ftav_av1.ko" ]; then
+    av1=0
+    if [ -f "$av1_live" ]; then
+        case "$(cat "$av1_live")" in Y|1) av1=1 ;; esac
+    elif [ -f "$MODDIR/video/av1.failed" ]; then
+        av1=failed
+    fi
+fi
+state="$state,${ENABLE_FULL_AV1_DEPTH:-0},$av1"
 # Report the Magisk install choice separately from the positional settings.
 # Zygisk and PCM may be off even when the companion module is enabled.
 update_mode=single

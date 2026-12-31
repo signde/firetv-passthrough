@@ -13,6 +13,7 @@ Look up your [exact build](firmware.md) first. “Earlier Cube” covers builds 
 | [Direct USB DAC](../audio/usb-dac.md) | No | Yes | No |
 | [HDMI input at 48 kHz](../audio/hdmi-input.md) | No | Yes | No |
 | [Full HDR10 and HLG bit depth](../video/hdr10.md) | No | Yes | No |
+| [Full AV1 bit depth](../video/av1.md) | No | Yes | No |
 | [Dolby Vision brightness](../video/brightness.md) | No | Yes | No |
 | [Restore DV levels](../video/levels.md) | No | Yes | No |
 | [VC-1](../video/vc1.md) | No | Yes | No |
