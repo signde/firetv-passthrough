@@ -59,13 +59,23 @@ while [ "$settle" -lt 12 ]; do
 done
 . "$MODDIR/scripts/recovery.sh"
 
+HELD=
 reconcile Boot || exit 0
 
 # Watch screen-on, framework startup, and audio-server recovery.
 # Filtering occurs in logcat; no log clearing or periodic HDMI queries.
 FIFO=/dev/firetv_audio_resume.$$.fifo
 EVENT_PID=
+INPUT_PID=
+# After a check: waits for the HDMI input to close, if the HAL holds BYPASS back for it.
+follow_input() {
+    [ -n "$HELD" ] || return 0
+    [ -z "$INPUT_PID" ] || ! kill -0 "$INPUT_PID" 2>/dev/null || return 0
+    ( after_input "/dev/firetv_hdmi_input.$$.fifo" ) 9>&- &
+    INPUT_PID=$!
+}
 cleanup() {
+    [ -z "$INPUT_PID" ] || kill "$INPUT_PID" 2>/dev/null
     if [ -n "$EVENT_PID" ]; then
         kill "$EVENT_PID" 2>/dev/null
         wait "$EVENT_PID" 2>/dev/null
@@ -75,6 +85,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 mkfifo "$FIFO" || { log "Cannot create resume event pipe."; exit 1; }
+follow_input
 
 while enabled; do
     # -T 1 also recovers the most recent event if the reader reconnects.
@@ -87,6 +98,7 @@ while enabled; do
         enabled || break
         reason=$(event_reason "$event") || continue
         reconcile "$reason" || break
+        follow_input
     done < "$FIFO"
     kill "$EVENT_PID" 2>/dev/null
     wait "$EVENT_PID" 2>/dev/null

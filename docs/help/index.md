@@ -22,6 +22,8 @@ tail -40 /data/adb/modules/firetv_passthrough/dts.log
 ```
 
 Expect `hdmi_format=6` for HDMI bypass and `ACTIVE` for the DTS component.
+While the HDMI input plays through a USB DAC, `hdmi_format` can show an earlier
+value. Bypass then takes effect when you leave the input.
 On a Cube configured for FEL, the following command should return a status starting with `READY`.
 
 ```sh
