@@ -354,7 +354,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         """Runs scripts/settings-event.sh for one app request; returns the result, the native-rate fields of its state
         and both config files; self.handoff has the pair for the hi-res output of a paused app. runtime: files in the
         runtime's state folder (ready, hires-guard). handoff=None: a companion from before that setting. helper: the
-        helper named by which (hdr10, dvblack, av1 or hchroma), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
+        helper named by which (hdr10, dvblack, av1, hchroma or dvdcolor), 'off' (not loaded), 'broken' (does not load), 'failed' (did not at boot) or 'on'; saved: its
         setting; self.helper has its pair. levels: the Dolby Vision levels helper, the same way; self.levels has its
         pairs. lines: lines of config.sh. vc1 and hdmi_input: what scripts/vc1.sh and scripts/hdmi-input-rate.sh report;
         self.vc1 and self.hdmi_input have their pairs. usb: whether the
@@ -364,7 +364,7 @@ M="$MODPATH"; S="{state}"; FAIL="{self.base}/resetprop-fails"
         the chroma helper: 'off', 'failed' or the options it runs with, with a + if it left out the color noise
         filter; self.chroma has the pairs for color position, the deinterlacing bypass for 4K and 1080p, and the filter."""
         setting_key = {'hdr10': 'ENABLE_FULL_HDR10_DEPTH', 'dvblack': 'ENABLE_DV_BLACK_LEVEL',
-                       'av1': 'ENABLE_FULL_AV1_DEPTH', 'hchroma': 'ENABLE_HORIZONTAL_CHROMA'}[which]
+                       'av1': 'ENABLE_FULL_AV1_DEPTH', 'hchroma': 'ENABLE_HORIZONTAL_CHROMA', 'dvdcolor': 'ENABLE_DVD_COLOR'}[which]
         base = self.base/'bridge'
         shutil.rmtree(base, ignore_errors=True)
         modules, state, stubs = base/'adb/modules', base/'state', base/'bin'
@@ -501,13 +501,15 @@ echo "$*" >> "$BASE/settings"'''),
         if extra_setting:
             self.assertEqual(fields[15:17], ['1', 'future'])
             del fields[15:17]
-        # The app reads 28 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
+        # The app reads 30 pairs: MVC, AC-4, remote, four filters, PCM, mono, handoff, overlay, chroma position,
         # deinterlacing bypass, HDR10 helper, Dolby Vision brightness helper, Dolby Vision levels, level 5,
         # its menu and subtitle options, cropped video, level 6, VC-1, direct USB output, its volume control, the HDMI
-        # input's rate, deinterlacing bypass for 1080p, full AV1 bit depth, the horizontal chroma position and the 4K color noise filter.
-        self.assertEqual(len(fields), 59)
+        # input's rate, deinterlacing bypass for 1080p, full AV1 bit depth, the horizontal chroma position, the 4K color noise
+        # filter and the DVD color conversion.
+        self.assertEqual(len(fields), 61)
         pairs = {'hdr10': tuple(fields[27:29]), 'dvblack': tuple(fields[29:31]), 'av1': tuple(fields[53:55]),
-                 'hchroma': tuple(fields[55:57])}
+                 'hchroma': tuple(fields[55:57]),
+                 'dvdcolor': tuple(fields[59:61])}
         self.helper = pairs.pop(which)
         self.assertEqual(set(pairs.values()), {('0', 'unavailable')})
         self.levels = tuple(zip(fields[31:43:2], fields[32:43:2]))
@@ -662,6 +664,26 @@ echo "$*" >> "$BASE/settings"'''),
         # "Restore picture defaults" turns it off, whether the helper is loaded or not.
         for helper in ('on', 'off'):
             got, _, config, _ = self.bridge('defaults', helper=helper, saved=1, which='hchroma',
+                                            lines=['ENABLE_CHROMA_POSITION=1', 'ENABLE_PROGRESSIVE_BYPASS=1'])
+            self.assertEqual((got, self.helper, config), ('ok', ('0', '0'), main), helper)
+
+    def test_settings_bridge_dvd_color(self):
+        # Status: the saved choice, and whether the helper is at work.
+        for helper, saved, actual in ((None, 0, 'unavailable'), ('off', 0, '0'), ('off', 1, '0'), ('failed', 1, 'failed'),
+                                      ('on', 1, '1')):
+            result, *_ = self.bridge(helper=helper, saved=saved, which='dvdcolor')
+            self.assertEqual((result, self.helper), ('ok', (str(saved), actual)), (helper, saved))
+        # The switch loads the helper or wakes the loaded one, and changes only its own line.
+        main = (ROOT/'config.sh').read_text()
+        for helper, saved, command, result, actual in (
+                ('off', 0, 'dvdcolor1', 'ok', '1'), ('failed', 1, 'dvdcolor1', 'ok', '1'), ('broken', 0, 'dvdcolor1', 'failed', 'failed'),
+                ('on', 1, 'dvdcolor0', 'ok', '0'), ('on', 0, 'dvdcolor1', 'ok', '1'), ('off', 1, 'dvdcolor0', 'ok', '0')):
+            got, _, config, _ = self.bridge(command, helper=helper, saved=saved, which='dvdcolor')
+            self.assertEqual((got, self.helper), (result, (command[-1], actual)), (helper, command))
+            self.assertEqual(config, re.sub('(?m)^ENABLE_DVD_COLOR=.$', 'ENABLE_DVD_COLOR=' + command[-1], main))
+        # "Restore picture defaults" turns it off, whether the helper is loaded or not.
+        for helper in ('on', 'off'):
+            got, _, config, _ = self.bridge('defaults', helper=helper, saved=1, which='dvdcolor',
                                             lines=['ENABLE_CHROMA_POSITION=1', 'ENABLE_PROGRESSIVE_BYPASS=1'])
             self.assertEqual((got, self.helper, config), ('ok', ('0', '0'), main), helper)
 

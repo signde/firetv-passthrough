@@ -12,7 +12,7 @@ record=$(printf '%s\n' "$request" | sed -n 's/^Result: Bundle\[{value=\([a-f0-9-
 [ -n "$record" ] || exit 0
 id=${record%:*}
 command=${record#*:}
-case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|skipcnf[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|avbits[01]|hchroma[01]|defaults) ;; *) exit 1 ;; esac
+case "$command" in status|mvc0|mvc1|ac40|ac41|remote0|remote1|dnr[01]|nr[01]|sharp[01]|edge[01]|pcm[01]|mono[01]|handoff[01]|overlay[01]|chroma[01]|skipdi[01]|skiphd[01]|skipcnf[01]|hdrbits[01]|dvblack[01]|dvl[01]|dvbars[01]|dvmenu[01]|dvsubs[01]|dvcrop[01]|dvsix[01]|wvc[01]|usb[01]|usbvol[01]|hdmiin[01]|avbits[01]|hchroma[01]|dvdcolor[01]|defaults) ;; *) exit 1 ;; esac
 . "$MODDIR/config.sh" || exit 1
 . "$MODDIR/scripts/remote-prompt.sh"
 . "$MODDIR/scripts/usb-direct.sh"
@@ -38,6 +38,7 @@ fi
 result=ok
 hdr10_live=/sys/module/ftav_hdr10/parameters/enabled
 hchroma_live=/sys/module/ftav_hchroma/parameters/enabled
+dvdcolor_live=/sys/module/ftav_dvdcolor/parameters/enabled
 dvblack_live=/sys/module/ftav_dvblack/parameters/enabled
 av1_live=/sys/module/ftav_av1/parameters/enabled
 # The Dolby Vision levels helper takes its options while it runs.
@@ -66,6 +67,20 @@ case "$command" in
             rm -f "$MODDIR/video/hchroma.failed"
             if ! sh "$MODDIR/scripts/hchroma.sh" "$MODDIR" > "$MODDIR/video/hchroma.log" 2>&1; then
                 touch "$MODDIR/video/hchroma.failed"
+                result=failed
+            fi
+        fi ;;
+    dvdcolor?)
+        # The helper starts and stops at once, without a reboot.
+        value=${command#dvdcolor}
+        if ! sed -i "s/^ENABLE_DVD_COLOR=.*/ENABLE_DVD_COLOR=$value/" "$MODDIR/config.sh"; then
+            result=failed
+        elif [ -f "$dvdcolor_live" ]; then
+            echo "$value" > "$dvdcolor_live" || result=failed
+        elif [ "$value" = 1 ]; then
+            rm -f "$MODDIR/video/dvdcolor.failed"
+            if ! sh "$MODDIR/scripts/dvdcolor.sh" "$MODDIR" > "$MODDIR/video/dvdcolor.log" 2>&1; then
+                touch "$MODDIR/video/dvdcolor.failed"
                 result=failed
             fi
         fi ;;
@@ -129,8 +144,10 @@ case "$command" in
         sed -i -e 's/^ENABLE_CHROMA_POSITION=.*/ENABLE_CHROMA_POSITION=0/' -e 's/^ENABLE_PROGRESSIVE_BYPASS=.*/ENABLE_PROGRESSIVE_BYPASS=0/' \
             -e 's/^ENABLE_PROGRESSIVE_BYPASS_1080P=.*/ENABLE_PROGRESSIVE_BYPASS_1080P=0/' \
             -e 's/^ENABLE_HORIZONTAL_CHROMA=.*/ENABLE_HORIZONTAL_CHROMA=0/' \
-            -e 's/^ENABLE_COLOR_FILTER_BYPASS=.*/ENABLE_COLOR_FILTER_BYPASS=0/' "$MODDIR/config.sh" || result=failed
+            -e 's/^ENABLE_COLOR_FILTER_BYPASS=.*/ENABLE_COLOR_FILTER_BYPASS=0/' \
+            -e 's/^ENABLE_DVD_COLOR=.*/ENABLE_DVD_COLOR=0/' "$MODDIR/config.sh" || result=failed
         [ ! -f "$hchroma_live" ] || echo 0 > "$hchroma_live" || result=failed
+        [ ! -f "$dvdcolor_live" ] || echo 0 > "$dvdcolor_live" || result=failed
         for key in $pq_options; do
             pq_change "$key" 0 || result=failed
         done ;;
@@ -341,6 +358,16 @@ if verify_video_device && [ -f "$MODDIR/video/hchroma/$FEL_PROFILE/ftav_hchroma.
 fi
 state="$state,${ENABLE_HORIZONTAL_CHROMA:-0},$hchroma"
 state="$state,${ENABLE_COLOR_FILTER_BYPASS:-0},$bypass_filter"
+dvdcolor=unavailable
+if verify_video_device && [ -f "$MODDIR/video/dvdcolor/$FEL_PROFILE/ftav_dvdcolor.ko" ]; then
+    dvdcolor=0
+    if [ -f "$dvdcolor_live" ]; then
+        case "$(cat "$dvdcolor_live")" in Y|1) dvdcolor=1 ;; esac
+    elif [ -f "$MODDIR/video/dvdcolor.failed" ]; then
+        dvdcolor=failed
+    fi
+fi
+state="$state,${ENABLE_DVD_COLOR:-0},$dvdcolor"
 # Report the Magisk install choice separately from the positional settings.
 # Zygisk and PCM may be off even when the companion module is enabled.
 update_mode=single

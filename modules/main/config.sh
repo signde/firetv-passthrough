@@ -53,6 +53,10 @@ ENABLE_HORIZONTAL_CHROMA=0
 # PS7718 only. 1: let players switch off Fire OS's color noise filter for their 4K video. It smooths small differences
 # in color, film grain included. Change in Fire TV AV (Allow color noise filter bypass for 4K), or here, and reboot.
 ENABLE_COLOR_FILTER_BYPASS=0
+# PS7718 only. 1: convert the color of DVDs and other SD video for HD and 4K outputs. Fire OS sends it unchanged, and the
+# display shows reds and greens off. HD video, HDR and Dolby Vision stay as they are. Change in Fire TV AV (Correct DVD
+# colors), or here and reboot.
+ENABLE_DVD_COLOR=0
 # PS7718 only. 1: send HDR10 and HLG over HDMI as 4:2:2 with 12 bits. For a Dolby Vision display Fire OS
 # picks an 8-bit format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
 ENABLE_FULL_HDR10_DEPTH=0

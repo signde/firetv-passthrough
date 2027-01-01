@@ -19,13 +19,13 @@ public final class SettingsActivity extends Activity {
     private static final int PCM = 7, MONO = 8, HANDOFF = 9, OVERLAY = 10, CHROMA = 11, BYPASS = 12,
         HDR10 = 13, DVBLACK = 14, LEVELS = 15, LEVEL5 = 16, LEVEL5_MENU = 17, LEVEL5_SUBTITLE = 18, LEVEL5_CROPPED = 19,
         LEVEL6 = 20, VC1 = 21, USB = 22, USB_VOLUME = 23, HDMI_INPUT = 24, BYPASS_HD = 25,
-        AV1 = 26, HCHROMA = 27, BYPASS_FILTER = 28, FILTERS = 29, RESET = 30, UPDATES = 31;
+        AV1 = 26, HCHROMA = 27, BYPASS_FILTER = 28, DVD_COLOR = 29, FILTERS = 30, RESET = 31, UPDATES = 32;
     private final String[] keys = {"mvc", "ac4", "remote", "dnr", "nr", "sharp", "edge", "pcm", "mono", "handoff",
         "overlay", "chroma", "skipdi", "hdrbits", "dvblack", "dvl", "dvbars", "dvmenu", "dvsubs", "dvcrop", "dvsix", "wvc",
-        "usb", "usbvol", "hdmiin", "skiphd", "avbits", "hchroma", "skipcnf"};
+        "usb", "usbvol", "hdmiin", "skiphd", "avbits", "hchroma", "skipcnf", "dvdcolor"};
     // The rows from top to bottom.
     private static final int[] ORDER = {0, 1, 2, 3, 4, 5, 6, PCM, MONO, HANDOFF, USB, USB_VOLUME, HDMI_INPUT, OVERLAY,
-        CHROMA, HCHROMA, BYPASS, BYPASS_HD, BYPASS_FILTER, HDR10, AV1, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
+        CHROMA, HCHROMA, DVD_COLOR, BYPASS, BYPASS_HD, BYPASS_FILTER, HDR10, AV1, DVBLACK, LEVELS, LEVEL5, LEVEL5_MENU, LEVEL5_SUBTITLE, LEVEL5_CROPPED, LEVEL6, VC1, FILTERS, RESET, UPDATES};
     private final String[] names = {"Blu-ray 3D (MVC)", "Hide AC-4 decoder", "Hide missing-remote prompt",
         "Deblocking", "Temporal noise filter", "Sharpening", "Edge smoothing",
         "Native-rate PCM", "Mono movie tracks", "Release when needed",
@@ -39,6 +39,7 @@ public final class SettingsActivity extends Activity {
         "Full AV1 bit depth",
         "Horizontal chroma position",
         "Allow color noise filter bypass for 4K",
+        "Correct DVD colors",
         "Picture filters", "Restore picture defaults", "Updates"};
     private final String[] hints = {"Reduces block artifacts. Restart playback after turning it off.",
         "Reduces noise across frames. Restart playback after changing it.",
@@ -60,7 +61,7 @@ public final class SettingsActivity extends Activity {
 
     private int dp(int d) { return Math.round(d * getResources().getDisplayMetrics().density); }
     // Rows on the Picture filters page: filters, player options and reset.
-    private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == HCHROMA || i == BYPASS || i == BYPASS_HD || i == BYPASS_FILTER || i == RESET; }
+    private static boolean filterRow(int i) { return i >= 3 && i < PCM || i == CHROMA || i == HCHROMA || i == DVD_COLOR || i == BYPASS || i == BYPASS_HD || i == BYPASS_FILTER || i == RESET; }
     // The setting an option belongs to, or -1. It is drawn under that and shown only while that has a use for it.
     private static int parent(int i) {
         return i == MONO || i == HANDOFF || i == USB ? PCM : i == USB_VOLUME ? USB : i == LEVEL5_MENU || i == LEVEL5_SUBTITLE ? LEVEL5 :
@@ -126,7 +127,7 @@ public final class SettingsActivity extends Activity {
         }
         details[FILTERS].setText("Adjust noise reduction, upscaling and chroma position");
         values[FILTERS].setText("›");
-        details[RESET].setText("Reset all nine picture options. Reboot to apply player options.");
+        details[RESET].setText("Reset all ten picture options. Reboot to apply player options.");
         feedback = text(15, MUTED, false); feedback.setPadding(0,dp(8),0,0); page.addView(feedback);
         page(false, 0);
         if (b == null && prefs.getBoolean("autoCheck", false)) Updates.check();
@@ -285,6 +286,10 @@ public final class SettingsActivity extends Activity {
         details[HCHROMA].setText(!available[HCHROMA] ? "Unavailable on this Fire OS build" :
             s[2+HCHROMA*2].equals("failed") && selected[HCHROMA] ? "Helper failed to start. Check the module log." :
             "Fire OS puts the color of some video half a pixel too far right.");
+        if (selected[DVD_COLOR]) overrides++;
+        details[DVD_COLOR].setText(!available[DVD_COLOR] ? "Unavailable on this Fire OS build" :
+            s[2+DVD_COLOR*2].equals("failed") && selected[DVD_COLOR] ? "Helper failed to start. Check the module log." :
+            "By converting SD colors to HD. Fire OS doesn’t, so reds and greens are off.");
         details[HDR10].setText(!available[HDR10] ? "Unavailable on this Fire OS build" :
             s[2+HDR10*2].equals("failed") && selected[HDR10] ? "Helper failed to start. Check the module log." :
             "Sends HDR10 and HLG with 12 bits. Fire OS uses 8 for Dolby Vision displays.");
