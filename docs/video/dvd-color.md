@@ -11,15 +11,14 @@ come out off. This option converts them.
 In **Fire TV AV**, open **Picture filters** and select **Correct DVD colors**. It
 works at once, also for a video that is already playing. The player needs no changes.
 
-It converts SDR video from any app if
+The correction works in any app. It applies to SDR video tagged BT.601 at any
+source resolution, including HD. If the video has no color tag, the correction
+applies only when the picture is less than 1280 pixels wide and at most 576 lines high.
 
-- the file says that it uses the DVD formula (BT.601), or
-- the file says nothing about its color and the picture has SD size: less than 1280
-  pixels wide and at most 576 lines.
-
-Everything else stays as it is: HD video, files that say they use the HD formula, HDR,
-Dolby Vision, full-range video, the HDMI input, and SD video sent at 480p or 576p.
-At 480p the Cube tells the display that the color is SD, and the display converts it.
+Untagged HD video, video tagged BT.709, HDR, Dolby Vision, full-range video and
+the HDMI input stay unchanged. The correction also stays off when the Cube
+outputs 480p or 576p. At 480p the Cube tells the display that the color is SD,
+and the display converts it.
 
 ## Cause
 

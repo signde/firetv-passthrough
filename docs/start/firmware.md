@@ -57,4 +57,5 @@ Karat supports audio passthrough only. The module handles it automatically and s
 | 8.1.8.2 | RS8182.3811N | Playback-tested |
 | 8.1.8.5 | RS8185.3879N, RS8185.3891N, RS8185.3898N | Static review |
 | 8.1.8.6 | RS8186.3977N | [Playback-tested](../players/compatibility.md) |
-| 8.1.8.7 | RS8187.4052N, RS8187.4055N | Static review |
+| 8.1.8.7 | RS8187.4052N | Static review |
+| 8.1.8.7 | RS8187.4055N | [Playback-tested](../players/compatibility.md#plex-on-karat) |

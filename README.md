@@ -20,7 +20,7 @@ Check your **exact Fire OS build** before installing. Support varies even within
 | Device | What you get | Supported builds |
 | --- | --- | --- |
 | Fire TV Cube (3rd gen) | Audio passthrough, Fire TV AV app and video features on compatible builds | [Gazelle](https://signde.github.io/firetv-passthrough/start/firmware/#cube-3-gazelle) |
-| Fire TV Stick 4K Max (2nd gen) | Audio passthrough only. No app required. | [Karat](https://signde.github.io/firetv-passthrough/start/firmware/#stick-4k-max-2-karat) |
+| Fire TV Stick 4K Max (2nd gen) | Audio passthrough only. No Fire TV AV app required. For [Plex](https://signde.github.io/firetv-passthrough/players/compatibility/#plex-on-karat), use the Amazon Appstore version. | [Karat](https://signde.github.io/firetv-passthrough/start/firmware/#stick-4k-max-2-karat) |
 
 ## Which ZIP do I need?
 
