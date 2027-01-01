@@ -335,6 +335,9 @@ static void other_pictures(void)
 
 static void hdr_output(void)
 {
+	u32 set[0x4000];
+	int i, n;
+
 	/* Fire OS set to "Always HDR": the HDR block converts SDR, and what comes after it is no BT.709 picture. */
 	start();
 	vpu[0x3800] = 1 << 13;
@@ -347,6 +350,28 @@ static void hdr_output(void)
 	vpu[0x3800] = 1 << 13;
 	show(&dvd);
 	assert(!active && !vpu[0x329d]);
+	stop();
+
+	/* The same while the video is paused, both ways: no new picture comes, only refreshes. */
+	start();
+	set_contrast(800, 800);
+	memcpy(set, vpu, sizeof(set));
+	show(&dvd);
+	assert(active);
+	for (i = 0; i < 3; i++) {
+		vpu[0x3800] = 1 << 13;
+		refresh_display(&dvd, NULL);
+		vpu[0x3800] = 0;
+		assert(!active && !memcmp(vpu, set, sizeof(set)));
+		vpu[0x3800] = 1 << 13;
+		writes = 0;
+		for (n = 0; n < 120; n++)
+			refresh_display(&dvd, NULL);
+		assert(!active && !writes);
+		vpu[0x3800] = 0;
+		refresh_display(&dvd, NULL);
+		assert(active && distance(800 / 1024., 800 / 1024.) < 0.8);
+	}
 	stop();
 }
 
@@ -376,9 +401,10 @@ static void at_rest(void)
 	show(&dvd);
 	assert(writes == 11);
 	writes = reads = 0;
-	for (i = 0; i < 1000; i++)			/* the same picture again: nothing to do */
+	for (i = 0; i < 1000; i++)			/* the same picture again: only a look at the HDR block */
 		refresh_display(&dvd, NULL);
-	assert(!writes && !reads);
+	assert(!writes && reads == 1000);
+	reads = 0;
 	for (i = 0; i < 1000; i++)
 		show(&dvd);
 	assert(!writes && reads == 1000 * 12 && converted == 1);
@@ -409,9 +435,9 @@ static void contrast(void)
 	assert(active && distance(1200 / 1024., 1376 / 1024.) < 0.9);
 	refresh_display(NULL, NULL);
 	assert(!memcmp(vpu, set, sizeof(set)));
-	set_contrast(1536, 2047);			/* the largest */
+	set_contrast(1535, 2047);			/* the largest */
 	show(&dvd);
-	assert(active && distance(1.5, 2047 / 1024.) < 1.2);
+	assert(active && distance(1535 / 1024., 2047 / 1024.) < 1.2);
 	set_contrast(1024, 1024);			/* changed in the very refresh that ends the video: the driver's stays */
 	memcpy(set, vpu, sizeof(set));
 	show(&film);
@@ -423,7 +449,11 @@ static void unknown_matrix(void)
 {
 	static const struct { u32 reg, value; } list[] = {
 		{ 0x3290, 0x04001f8a }, { 0x3290, 0x03ff0000 }, { 0x3291, 0x1f2c0000 }, { 0x3291, 1 }, { 0x3292, 0x04000001 }, { 0x3293, 1 },
-		{ 0x3294, 0x1c00 }, { 0x3292, 0x1c000000 }, { 0x3298, 0x20 }, { 0x3299, 0x00000200 }, { 0x329a, 0 }, { 0x329b, 0x00000e00 }, { 0x329c, 0 } };
+		{ 0x3294, 0x1c00 }, { 0x3292, 0x1c000000 },
+		/* scales the contrast setting can't have: just above, where the result no longer fits, and the largest */
+		{ 0x3292, 1536 << 16 }, { 0x3294, 2048 }, { 0x3292, 4023 << 16 }, { 0x3294, 3995 },
+		{ 0x3292, 4095 << 16 }, { 0x3294, 4095 },
+		{ 0x3298, 0x20 }, { 0x3299, 0x00000200 }, { 0x329a, 0 }, { 0x329b, 0x00000e00 }, { 0x329c, 0 } };
 	u32 set[0x4000];
 	unsigned int i;
 
@@ -496,8 +526,6 @@ static void random_order(void)
 			set_contrast(u, v);
 			new_picture = shown;		/* seen with the next picture at the latest */
 		}
-		if (vpu[0x3800] && active)
-			new_picture = shown;
 		refresh_display(shown, new_picture ? shown : NULL);
 		sd = (shown == &dvd || shown == &unlabelled) && enabled && output.height == 1080 && !dolby_vision && !vpu[0x3800];
 		assert(active == sd);

@@ -106,12 +106,16 @@ static void write_matrix(const u32 *m)
 		VSYNC_WR_MPEG_REG(reg[i], m[i]);
 }
 
+/* The largest scales vpp_vd_adj1_contrast() sets. The conversion on top of them stays within 13 bits. */
+#define CONTRAST_U_MAX 1535
+#define CONTRAST_V_MAX 2047
+
 /* Only the contrast setting, as vpp_contrast_adj_by_uv() writes it: brightness 1.0, a scale for each color component. */
 static bool only_contrast(const u32 *m)
 {
 	return m[C00_01] == PAIR(1024, 0) && !m[C02_10] && !(m[C11_12] & 0x1fff) && !m[C20_21] && !(m[CLIP] & SHIFT) &&
 	       m[POST0_1] == OFFSETS_OUT && m[POST2] == 0x200 && m[PRE0_1] == OFFSETS_IN && m[PRE2] == 0xe00 &&
-	       (m[C11_12] >> 16) < 4096 && m[C22] < 4096;
+	       (m[C11_12] >> 16) <= CONTRAST_U_MAX && m[C22] <= CONTRAST_V_MAX;
 }
 
 static void put_in(void)
@@ -163,13 +167,16 @@ static void refresh(const struct vframe_s *vf, bool new_picture)
 {
 	bool wanted = enabled && vf && bt601(vf) && hd_output() && !is_amdv_on();
 
+	/* The HDR block comes first in the video layer. While it converts to an HDR output, this is no BT.709 picture.
+	 * It can change while the video is paused, so look at every refresh. */
+	if (wanted && (VSYNC_RD_MPEG_REG(HDR_CORE) & HDR_CORE_ON))
+		wanted = false;
 	/* A matrix that is in gets checked again with every new picture: the driver may have written to it. */
 	if (wanted == active && !(active && new_picture))
 		return;
-	/* The HDR block comes first in the video layer. While it converts to an HDR output, this is no BT.709 picture. */
-	if (wanted && !(VSYNC_RD_MPEG_REG(HDR_CORE) & HDR_CORE_ON))
+	if (wanted)
 		put_in();
-	else if (active)
+	else
 		take_out();
 }
 
