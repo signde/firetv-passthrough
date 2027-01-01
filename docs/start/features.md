@@ -9,6 +9,7 @@ Look up your [exact build](firmware.md) first. “Earlier Cube” covers builds 
 | [Dolby Vision FEL](../video/fel.md) | Yes | Yes | No |
 | [4K chroma corrections](../video/chroma.md) | Yes | Yes | No |
 | [Horizontal chroma position](../video/horizontal-chroma.md) | No | Yes | No |
+| [DVD colors](../video/dvd-color.md) | No | Yes | No |
 | [Picture filters](../video/filters.md) | By driver | By driver | No |
 | [Native-rate PCM](../audio/native-rate-pcm.md) | By audio driver | Yes | No |
 | [Direct USB DAC](../audio/usb-dac.md) | No | Yes | No |

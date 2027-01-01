@@ -159,7 +159,7 @@ def main():
                'bin/ssm-audio.js', 'bin/FireTVAV.apk')]
     names += [p.relative_to(ROOT).as_posix() for directory in
               ('modules/main/firmware', 'licenses', 'third_party', 'modules/main/scripts',
-               'modules/main/video', 'src/fel', 'src/mvc3d', 'src/chroma', 'src/hchroma', 'src/hdr10',
+               'modules/main/video', 'src/fel', 'src/mvc3d', 'src/chroma', 'src/hchroma', 'src/dvdcolor', 'src/hdr10',
                'src/av1', 'src/dvblack', 'src/dvlevels', 'src/vc1')
               for p in sorted((ROOT / directory).rglob('*'))
               if p.is_file() and not any(part.startswith('.') or part in ('node_modules', '__pycache__')
