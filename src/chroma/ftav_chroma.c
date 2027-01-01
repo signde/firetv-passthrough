@@ -3,6 +3,7 @@
  * Phase mapping follows v-lix / pannal linux-amlogic #39 and SamuriHL.
  * A player owns the request for the lifetime of its open file description.
  * No writes to dim_cfg or hardware registers from userspace.
+ * FILTER keeps one bit of a picture table switched off during a session, in the driver's own picture interrupt.
  */
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -12,11 +13,15 @@
 #include <linux/miscdevice.h>
 #include <linux/ratelimit.h>
 #include <linux/fs.h>
+#include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <linux/amlogic/media/vfm/vframe.h>
+#include <linux/amlogic/media/amvecm/cm.h>
 
 #define SIT 1
 #define SKIP 2
 #define EL 4
+#define FILTER 16	/* PS7718 only */
 #define SKIP_HD 8 /* options only: allow SKIP for 1080p */
 #define PHASE 0x10f00
 #define EXCLUDED (VIDTYPE_TYPEMASK | VIDTYPE_MVC | VIDTYPE_VIU_422 | VIDTYPE_VIU_444 | \
@@ -111,6 +116,110 @@ static int before_formatter(struct kprobe *kp, struct pt_regs *r)
 	return 0;
 }
 
+/* Fire OS switches on the sharpening block's debanding filter for 4K, for color only. It pulls small differences in color
+ * toward the neighboring pixels, film grain included. Fire OS hands the driver a table of register values when the video
+ * format changes; the driver writes it in its picture interrupt.
+ *
+ * Both probes run in that interrupt, so they never overlap, and the video hardware is on when they touch the register.
+ *
+ * filter_owed: Fire OS wants the bit on and the helper took it out. Only the next picture can give it back, and that may
+ * come much later, for another player's video. Until then the two probes stay, also after the session has ended, and the
+ * module can't be unloaded.
+ * filter_lock: a probe's decision and its write are one step. Starting or ending a session waits for it. */
+#define DB_FLT_CTRL 0x5077
+#define DB_COLOR (1 << 5)
+/* Looked up, not linked: the helper also has to load on firmware without them. */
+static u32 (*vpp_read)(u32 reg);
+static int (*vpp_write)(u32 reg, u32 value);
+static DEFINE_SPINLOCK(filter_lock);
+static bool filter_owed;	/* under filter_lock */
+static bool filter_armed;	/* under lock: the two probes are in */
+static unsigned long filter_hits;
+module_param(filter_hits, ulong, 0400);
+
+static void retire_filter(struct work_struct *work);
+static DECLARE_WORK(filter_work, retire_filter);
+
+static bool filter_asked(void)
+{
+	union { u64 word; struct request q; } s = { .word = READ_ONCE(session) };
+
+	return s.q.flags & FILTER;
+}
+
+static bool filter_off(void)
+{
+	return filter_asked() && (READ_ONCE(options) & FILTER);
+}
+
+/* With filter_lock held: if nothing is left to do for the probes they can go, but not from within one. */
+static void filter_settled(void)
+{
+	if (!filter_owed && !filter_asked())
+		schedule_work(&filter_work);
+}
+
+/* The driver is about to write a table. Take the bit out of the driver's copy of it. */
+static int before_table(struct kprobe *kp, struct pt_regs *r)
+{
+	struct am_regs_s *table = (void *)r->regs[20];
+	unsigned long irq;
+	unsigned int i;
+	bool off;
+
+	spin_lock_irqsave(&filter_lock, irq);
+	off = filter_off();
+	for (i = 0; i < table->length && i < am_reg_size; i++) {
+		struct am_reg_s *reg = &table->am_reg[i];
+
+		if (reg->type != REG_TYPE_VCBUS || reg->addr != DB_FLT_CTRL || !(reg->mask & DB_COLOR))
+			continue;
+		filter_owed = off && (reg->val & DB_COLOR);
+		if (filter_owed) {
+			reg->val &= ~DB_COLOR;
+			filter_hits++;
+		}
+	}
+	spin_unlock_irqrestore(&filter_lock, irq);
+	return 0;
+}
+
+/* Once per picture, before any table: for a video that starts without a new table, and to give the bit back. A table in
+ * the same interrupt comes after this, so Fire OS's newer value wins. */
+static int before_picture(struct kprobe *kp, struct pt_regs *r)
+{
+	unsigned long irq;
+	bool off;
+	u32 value;
+
+	spin_lock_irqsave(&filter_lock, irq);
+	off = filter_off();
+	if (off != filter_owed) {
+		value = vpp_read(DB_FLT_CTRL);
+		if (!off) {
+			vpp_write(DB_FLT_CTRL, value | DB_COLOR);
+			filter_owed = false;
+		} else if (value & DB_COLOR) {
+			vpp_write(DB_FLT_CTRL, value & ~DB_COLOR);
+			filter_owed = true;
+			filter_hits++;
+		}
+	}
+	filter_settled();
+	spin_unlock_irqrestore(&filter_lock, irq);
+	return 0;
+}
+
+/* After this no probe is still working for the session before. */
+static void set_session(u64 word)
+{
+	unsigned long irq;
+
+	spin_lock_irqsave(&filter_lock, irq);
+	WRITE_ONCE(session, word);
+	spin_unlock_irqrestore(&filter_lock, irq);
+}
+
 /* Also check the arguments saved by the prologue before following any
  * vframe pointer. No offsets or code bytes come from the caller. */
 struct site {
@@ -125,19 +234,80 @@ static struct site sites[] = {
 	  { 0x2a1403e1, 0x9b092328, 0xf9410108, 0xd63f0100, 0xb94beb88 }, 0x24, 0xaa0203f7 },
 	{ { .symbol_name = "dim_polic_is_bypass", .offset = 0x18c, .pre_handler = before_di },
 	  { 0x39792129, 0x37000229, 0x37000248, 0x360ff6c8, 0xb94016c8 }, 0x20, 0xaa0103f4 },
+	{ { .symbol_name = "am_set_regmap", .offset = 0x48, .pre_handler = before_table },
+	  { 0xf00045b6, 0x2a1f03f5, 0x9139a2d6, 0xb0007857, 0x14000008 }, 0x30, 0xaa0003f4 },
+	/* No argument here: the check is its call of am_set_regmap(). */
+	{ { .symbol_name = "cm_latch_process", .offset = 0x34, .pre_handler = before_picture },
+	  { 0xd0007bd4, 0xb9404e88, 0xd0007b16, 0x36000128, 0xd0007b00 }, 0x48, 0x97fff9a1 },
 };
-static struct kprobe *probes[ARRAY_SIZE(sites)];
+static struct kprobe *probes[ARRAY_SIZE(sites)], *filter_probes[2];
 static unsigned int count;
+
+static bool is_filter(const struct kprobe *probe)
+{
+	return probe->pre_handler == before_table || probe->pre_handler == before_picture;
+}
 
 static bool verified(const struct site *site)
 {
 	unsigned long base = kallsyms_lookup_name(site->probe.symbol_name);
 	u32 words[5], save;
 
+	if (is_filter(&site->probe) && !(vpp_read && vpp_write))
+		return false;
 	return base && !probe_kernel_read(&save, (void *)(base + site->save_offset), sizeof(save)) &&
 		save == site->save_vf &&
 		!probe_kernel_read(words, (void *)(base + site->probe.offset - 4), sizeof(words)) &&
 		!memcmp(words, site->guard, sizeof(words));
+}
+
+/* register_kprobe resolves symbol_name into addr in place. */
+static struct kprobe *fresh(struct kprobe *probe)
+{
+	probe->addr = NULL;
+	probe->flags = 0;	/* unregister leaves KPROBE_FLAG_DISABLED set */
+	return probe;
+}
+
+/* With lock held. They may still be in from an earlier session: then what that one owes carries over. */
+static int arm_filter(void)
+{
+	unsigned int i, n = 0;
+	int ret;
+
+	if (filter_armed)
+		return 0;
+	for (i = 0; i < ARRAY_SIZE(sites); i++) {
+		if (!is_filter(&sites[i].probe))
+			continue;
+		if (!verified(&sites[i]))
+			return -ENODEV;
+		filter_probes[n++] = fresh(&sites[i].probe);
+	}
+	ret = register_kprobes(filter_probes, n);
+	if (ret)
+		return ret;
+	__module_get(THIS_MODULE);	/* the caller's open file holds the module as well */
+	filter_armed = true;
+	return 0;
+}
+
+/* With lock held: remove the filter's probes, unless a session wants them or the bit is still owed. Without a session
+ * filter_owed can only go from true to false. */
+static void disarm_filter(void)
+{
+	if (!filter_armed || filter_asked() || READ_ONCE(filter_owed))
+		return;
+	unregister_kprobes(filter_probes, ARRAY_SIZE(filter_probes));
+	filter_armed = false;
+	module_put(THIS_MODULE);
+}
+
+static void retire_filter(struct work_struct *work)
+{
+	mutex_lock(&lock);
+	disarm_filter();
+	mutex_unlock(&lock);
 }
 
 static ssize_t request_write(struct file *file, const char __user *buf, size_t size, loff_t *pos)
@@ -145,6 +315,7 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 	union { u64 word; struct request q; } s;
 	int ret = 0;
 	unsigned int i;
+	bool filter;
 	u32 w, h;
 
 	if (size != sizeof(s.q))
@@ -153,7 +324,7 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 		return -EFAULT;
 	w = le16_to_cpu(s.q.width);
 	h = le16_to_cpu(s.q.height);
-	if (s.q.version != 1 || s.q.reserved || (s.q.flags & ~(SKIP | EL)) ||
+	if (s.q.version != 1 || s.q.reserved || (s.q.flags & ~(SKIP | EL | FILTER)) ||
 	    (s.q.loc > 5 && s.q.loc != 255) || w > 4096 || h < 240 || h > 2160 ||
 	    (w < 3200 && !is_hd(&s.q)) ||
 	    (w | h) & 1 || ((s.q.flags & EL) && (s.q.flags & SKIP)))
@@ -163,22 +334,24 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 	 * place is the one for top. */
 	if (is_hd(&s.q) && (s.q.flags != SKIP || (s.q.loc > 1 && s.q.loc != 255)))
 		return -EINVAL;
-	if (!((options & skip_option(&s.q)) && (s.q.flags & SKIP)) &&
+	if (!((options & skip_option(&s.q)) && (s.q.flags & SKIP)) && !(options & s.q.flags & FILTER) &&
 	    !((options & SIT) && s.q.loc >= 2 && s.q.loc <= 5))
 		return -EOPNOTSUPP;
 	mutex_lock(&lock);
+	filter = options & s.q.flags & FILTER;
 	if (owner) {
 		ret = -EBUSY;
 	} else if (!__ratelimit(&starts)) {
 		ret = -EAGAIN;
 	} else {
-		/* register_kprobe resolves symbol_name into addr in place. */
 		count = 0;
 		for (i = 0; i < ARRAY_SIZE(sites); i++) {
 			struct kprobe *probe = &sites[i].probe;
 			if (probe->pre_handler == before_di) {
 				if (!(options & skip_option(&s.q)) || !(s.q.flags & SKIP))
 					continue;
+			} else if (is_filter(probe)) {
+				continue;	/* arm_filter() */
 			} else if (!(options & SIT) || s.q.loc < 2 || s.q.loc > 5 ||
 				   (probe->offset == 0x4c0 && !(s.q.flags & EL))) {
 				continue;
@@ -187,14 +360,16 @@ static ssize_t request_write(struct file *file, const char __user *buf, size_t s
 				ret = -ENODEV;
 				goto out;
 			}
-			probe->addr = NULL;
-			probe->flags = 0; /* unregister leaves KPROBE_FLAG_DISABLED set */
-			probes[count++] = probe;
+			probes[count++] = fresh(probe);
 		}
-		ret = count ? register_kprobes(probes, count) : -EOPNOTSUPP;
+		ret = filter ? arm_filter() : count ? 0 : -EOPNOTSUPP;
+		if (!ret && count)
+			ret = register_kprobes(probes, count);
 		if (!ret) {
 			owner = file;
-			WRITE_ONCE(session, s.word);
+			set_session(s.word);
+		} else {
+			disarm_filter();
 		}
 	}
 out:
@@ -206,9 +381,11 @@ static int session_release(struct inode *inode, struct file *file)
 {
 	mutex_lock(&lock);
 	if (owner == file) {
-		WRITE_ONCE(session, 0);
-		unregister_kprobes(probes, count);
+		set_session(0);
+		if (count)
+			unregister_kprobes(probes, count);
 		owner = NULL;
+		disarm_filter();	/* or the next picture does, once it has given the bit back */
 	}
 	mutex_unlock(&lock);
 	return 0;
@@ -227,15 +404,27 @@ static int __init chroma_init(void)
 	BUILD_BUG_ON(offsetof(struct vframe_s, type) != 12);
 	BUILD_BUG_ON(offsetof(struct vframe_s, flag) != 0x50);
 	BUILD_BUG_ON(offsetof(struct vframe_s, bitdepth) != 0x148);
+	vpp_read = (void *)kallsyms_lookup_name("VSYNC_RD_MPEG_REG");
+	vpp_write = (void *)kallsyms_lookup_name("VSYNC_WR_MPEG_REG");
 	for (i = 0; i < ARRAY_SIZE(sites); i++) {
-		if (!verified(&sites[i]))
+		if (is_filter(&sites[i].probe)) {
+			/* Known on PS7718 only. The other options work without it. */
+			if ((options & FILTER) && !verified(&sites[i])) {
+				pr_warn("ftav_chroma: unknown picture table code, the color noise filter stays\n");
+				options &= ~FILTER;
+				if (!options)
+					return -ENODEV;
+			}
+		} else if (!verified(&sites[i])) {
 			return -ENODEV;
+		}
 	}
 	return misc_register(&device);
 }
 static void __exit chroma_exit(void)
 {
 	misc_deregister(&device);
+	cancel_work_sync(&filter_work);	/* no probe is left that could start it again */
 }
 module_init(chroma_init);
 module_exit(chroma_exit);

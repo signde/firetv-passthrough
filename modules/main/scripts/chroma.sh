@@ -9,6 +9,8 @@ options=0
 [ "$ENABLE_PROGRESSIVE_BYPASS" != 1 ] || options=$((options + 2))
 # 1080p is checked on PS7718 only.
 [ "${ENABLE_PROGRESSIVE_BYPASS_1080P:-0}:$FEL_PROFILE" != 1:ps7718 ] || options=$((options + 8))
+# So is the color noise filter.
+[ "${ENABLE_COLOR_FILTER_BYPASS:-0}:$FEL_PROFILE" != 1:ps7718 ] || options=$((options + 16))
 [ "$options" != 0 ] || exit 0
 # Reuse the existing player device policy once the FEL loader has installed it.
 # No additional live policy reload. No access if the policy is unavailable.
@@ -20,6 +22,9 @@ for attempt in $(seq 1 120); do
 done
 ls -Z /dev/dvfel | grep -q 'object_r:firetv_fel_device:s0' || exit 1
 insmod "$MODDIR/video/chroma/$FEL_PROFILE/ftav_chroma.ko" options="$options" || exit 1
+# The helper drops the color noise filter if it does not know this kernel's code for it. The other options still work.
+[ $((options & 16)) = 0 ] || [ $(($(cat /sys/module/ftav_chroma/parameters/options) & 16)) != 0 ] ||
+    touch "$MODDIR/video/chroma-filter.failed"
 for attempt in $(seq 1 50); do
     [ ! -c /dev/ftav_chroma ] || break
     sleep 0.1

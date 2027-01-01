@@ -29,7 +29,11 @@ later without another reboot. FEL support alone does not enable these correction
   H.264, 8-bit HEVC, AV1 and MPEG-2 on **PS7718.5826N**. The deinterlacer moves it
   half a line up. 10-bit HEVC, VP9, VC-1 and interlaced video keep the
   deinterlacer. The player has to support it.
+- **Allow color noise filter bypass for 4K** keeps the fine color detail of 4K
+  video on **PS7718.5826N**, Dolby Vision included. For 4K, Fire OS smooths small
+  differences in color to hide banding, and film grain with them. The filter is
+  off only while a player that asks for it shows its video. Other apps keep it.
 
 The first two controls apply to unencrypted, progressive 4K 4:2:0 AVC and HEVC streams, the third to
-1080p. All leave interlaced video alone. Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11)
+1080p. These three leave interlaced video alone. Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11)
 for the investigation and test patterns.

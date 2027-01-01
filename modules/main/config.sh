@@ -50,6 +50,9 @@ ENABLE_PROGRESSIVE_BYPASS_1080P=0
 # it half a pixel to the right. Dolby Vision stays as it is. Change in Fire TV AV (Horizontal chroma position), or here
 # and reboot.
 ENABLE_HORIZONTAL_CHROMA=0
+# PS7718 only. 1: let players switch off Fire OS's color noise filter for their 4K video. It smooths small differences
+# in color, film grain included. Change in Fire TV AV (Allow color noise filter bypass for 4K), or here, and reboot.
+ENABLE_COLOR_FILTER_BYPASS=0
 # PS7718 only. 1: send HDR10 and HLG over HDMI as 4:2:2 with 12 bits. For a Dolby Vision display Fire OS
 # picks an 8-bit format and keeps it for HDR10 too. Change in Fire TV AV (Full HDR10 bit depth), or here and reboot.
 ENABLE_FULL_HDR10_DEPTH=0
