@@ -5,6 +5,9 @@
  * usage: test */
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -25,7 +28,8 @@ typedef unsigned long long u64;	/* as in the kernel */
 #define module_exit(fn) static void (*const stop)(void) __attribute__((unused)) = fn
 #define MODULE_LICENSE(text)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-#define READ_ONCE(x) (x)
+static void step(void);	/* a point where another CPU can come in between */
+#define READ_ONCE(x) ({ __typeof__(x) value_ = (x); step(); value_; })
 #define WRITE_ONCE(x, value) ((x) = (value))
 #define BUILD_BUG_ON(x) ((void)0)
 #define HZ 250
@@ -65,20 +69,70 @@ struct kprobe {
 	int (*pre_handler)(struct kprobe *kp, struct pt_regs *r);
 };
 static struct kprobe *attached[5];
-static int attached_n;
+static int attached_n, register_fails;	/* the how manieth call fails */
+static _Thread_local bool in_probe;
+static atomic_bool probe_runs, other_waits;
 static int register_kprobes(struct kprobe **p, int n)
 {
-	assert(!attached_n && n > 0 && n <= 5);
-	memcpy(attached, p, n * sizeof(*p));
-	attached_n = n;
+	int i, j;
+
+	assert(!in_probe && n > 0 && attached_n + n <= 5);
+	if (register_fails && !--register_fails)
+		return -ENOMEM;
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < attached_n; j++)
+			assert(attached[j] != p[i]);
+		assert(!p[i]->addr && !p[i]->flags);
+		attached[attached_n++] = p[i];
+	}
 	return 0;
 }
+/* Waits for probes that still run, and can't be called from one. */
 static void unregister_kprobes(struct kprobe **p, int n)
 {
-	(void)p;
-	assert(n == attached_n);
-	attached_n = 0;
+	int i, j;
+
+	assert(!in_probe && n > 0);
+	while (probe_runs) {
+		other_waits = true;
+		sched_yield();
+	}
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < attached_n && attached[j] != p[i]; j++)
+			;
+		assert(j < attached_n);
+		attached[j] = attached[--attached_n];
+		p[i]->flags = 1;
+	}
 }
+
+/* A lock that a probe may take: held for a moment only, and not with the mutex or a wait inside. */
+typedef pthread_mutex_t spinlock_t;
+#define DEFINE_SPINLOCK(name) spinlock_t name = PTHREAD_MUTEX_INITIALIZER
+static _Thread_local int spinning;
+static void spin_lock(spinlock_t *l)
+{
+	assert(!spinning);
+	while (pthread_mutex_trylock(l)) {
+		other_waits = true;
+		sched_yield();
+	}
+	spinning = 1;
+}
+static void spin_unlock(spinlock_t *l) { assert(spinning == 1); spinning = 0; pthread_mutex_unlock(l); }
+#define spin_lock_irqsave(l, irq) ((irq) = 1, spin_lock(l))
+#define spin_unlock_irqrestore(l, irq) ((void)(irq), spin_unlock(l))
+
+/* Work runs a moment after the interrupt that has asked for it. */
+struct work_struct { void (*run)(struct work_struct *); bool pending; };
+#define DECLARE_WORK(name, fn) struct work_struct name = { .run = fn }
+static struct work_struct *queued;
+static void schedule_work(struct work_struct *w) { queued = w; w->pending = true; }
+static void cancel_work_sync(struct work_struct *w) { assert(!in_probe); w->pending = false; }
+
+static int module_refs;		/* without the open file's own */
+#define __module_get(module) ((void)module_refs++)
+#define module_put(module) assert(--module_refs >= 0)
 struct file_operations {
 	struct module *owner;
 	ssize_t (*write)(struct file *, const char *, size_t, loff_t *);
@@ -112,17 +166,30 @@ enum { REG_TYPE_VCBUS = 10, REG_TYPE_OFFSET_VCBUS };
 struct am_reg_s { unsigned int type, addr, mask, val; };
 struct am_regs_s { unsigned int length; struct am_reg_s am_reg[am_reg_size]; };
 static u32 filter;
-static int filter_writes, naps;
-static bool in_picture, pictures_run = true;
-static u32 VSYNC_RD_MPEG_REG(u32 adr) { assert(in_picture && adr == 0x5077); return filter; }
-static int VSYNC_WR_MPEG_REG(u32 adr, u32 val) { assert(in_picture && adr == 0x5077); filter = val; filter_writes++; return 0; }
+static int filter_writes;
+static bool in_picture;		/* otherwise the video hardware may be off */
+static u32 VSYNC_RD_MPEG_REG(u32 adr)
+{
+	u32 value = filter;
+
+	assert(in_picture && in_probe && adr == 0x5077);
+	step();
+	return value;
+}
+static int VSYNC_WR_MPEG_REG(u32 adr, u32 val)
+{
+	assert(in_picture && in_probe && adr == 0x5077);
+	step();
+	filter = val;
+	filter_writes++;
+	step();
+	return 0;
+}
 static bool has_registers = true;
 static unsigned long register_code(const char *name)
 {
 	return !has_registers ? 0 : !strcmp(name, "VSYNC_RD_MPEG_REG") ? (uintptr_t)VSYNC_RD_MPEG_REG : (uintptr_t)VSYNC_WR_MPEG_REG;
 }
-static void picture(struct am_regs_s *table);
-static void msleep(int ms) { naps++; assert(ms <= 20 && naps <= 100); if (pictures_run) picture(NULL); }
 
 #include "helper.inc"
 
@@ -140,7 +207,30 @@ static int ask(struct file *who, int loc, int flags, int w, int h)
 static void done(void)
 {
 	ops.release(NULL, &player);
-	assert(!session && !attached_n);
+	/* Only the two probes that give the filter back may stay, and only until they have. */
+	assert(!session && attached_n == (filter_owed ? 2 : 0) && module_refs == filter_owed);
+}
+
+/* Another CPU does something while a probe is at its nth step. It goes on once that is finished or waits for the probe. */
+static void (*other_cpu)(void);
+static int other_at, steps;
+static pthread_t other_thread;
+static atomic_bool other_runs, other_finished;
+static void *other_main(void *unused)
+{
+	other_cpu();
+	other_finished = true;
+	return unused;
+}
+static void step(void)
+{
+	if (!in_probe || !other_at || ++steps != other_at)
+		return;
+	other_waits = other_finished = false;
+	other_runs = true;
+	assert(!pthread_create(&other_thread, NULL, other_main, NULL));
+	while (!other_waits && !other_finished)
+		sched_yield();
 }
 /* Does this frame skip the deinterlacer? */
 static bool skips(u32 type, u32 flag, u32 w, u32 h)
@@ -167,18 +257,33 @@ static bool skips(u32 type, u32 flag, u32 w, u32 h)
 /* The driver's picture interrupt, with the table Fire OS has handed over, if any. */
 static bool probed(int (*handler)(struct kprobe *, struct pt_regs *), struct pt_regs *r)
 {
-	int i;
+	int i, ret;
 
-	for (i = 0; i < attached_n; i++)
-		if (attached[i]->pre_handler == handler)
-			return !handler(attached[i], r);
+	for (i = 0; i < attached_n; i++) {
+		if (attached[i]->pre_handler != handler)
+			continue;
+		in_probe = probe_runs = true;
+		ret = handler(attached[i], r);
+		in_probe = probe_runs = false;
+		assert(!spinning);
+		return !ret;
+	}
 	return false;
 }
+static void work(void)
+{
+	struct work_struct *w = queued;
+
+	if (w && w->pending)
+		w->pending = false, w->run(w);
+}
+static bool work_waits;
 static void picture(struct am_regs_s *table)
 {
 	struct pt_regs r = { .regs = { 0 } };
 	unsigned int i;
 
+	steps = 0;
 	in_picture = true;
 	probed(before_picture, &r);
 	if (table) {
@@ -189,6 +294,10 @@ static void picture(struct am_regs_s *table)
 				filter = (filter & ~table->am_reg[i].mask) | (table->am_reg[i].val & table->am_reg[i].mask);
 	}
 	in_picture = false;
+	if (other_runs)
+		pthread_join(other_thread, NULL), other_runs = false;
+	if (!work_waits)
+		work();
 }
 /* As in pq.db: the register's value sits among many others, with this mask. */
 static void load(u32 value)
@@ -207,12 +316,15 @@ static void load(u32 value)
 }
 #define UHD_TABLE 0x29
 #define HD_TABLE 0x09
+/* Nothing of the helper is left in the driver, and it could be unloaded. */
+static bool gone(void) { return !attached_n && !module_refs && !filter_owed; }
 
 static void test_filter(void)
 {
 	struct am_regs_s odd = { .length = 3, .am_reg = { { REG_TYPE_OFFSET_VCBUS, 0x5077, ~0u, 0x20 },
 		{ REG_TYPE_VCBUS, 0x5077, 0xf, 0x20 }, { REG_TYPE_VCBUS, 0x5078, ~0u, 0x20 } } };
 	struct pt_regs r = { .regs = { [20] = (uintptr_t)&odd } };
+	unsigned long hits;
 	unsigned int i;
 
 	/* Not without its option, not without being asked, not for 1080p. The other options don't change. */
@@ -236,48 +348,42 @@ static void test_filter(void)
 	options = FILTER;
 
 	/* A film: Fire OS loads the 4K table after the start, and its table for menus after the end. */
-	filter = HD_TABLE, filter_writes = naps = 0;
+	filter = HD_TABLE, filter_writes = 0;
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
 	picture(NULL), assert(filter == HD_TABLE);
 	load(UHD_TABLE), assert(filter == HD_TABLE && filter_hits);
 	for (i = 0; i < 100; i++)
 		picture(NULL);
 	assert(filter == HD_TABLE && !filter_writes);
-	done(), assert(filter == UHD_TABLE && filter_writes == 1 && naps == 1);
+	done(), picture(NULL), assert(filter == UHD_TABLE && filter_writes == 1 && gone());
 	picture(NULL), load(HD_TABLE), assert(filter == HD_TABLE);
 
 	/* The table for menus comes before the end: nothing to give back. */
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
 	load(UHD_TABLE), load(HD_TABLE), assert(filter == HD_TABLE);
-	filter_writes = naps = 0, done(), assert(filter == HD_TABLE && !filter_writes && !naps);
+	filter_writes = 0, done(), assert(gone()), picture(NULL), assert(filter == HD_TABLE && !filter_writes);
 
 	/* A second film without a new table, and one that ends with the 4K table still in place. */
 	load(UHD_TABLE), assert(filter == UHD_TABLE);
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
-	picture(NULL), assert(filter == HD_TABLE);
-	picture(NULL), assert(filter == HD_TABLE && filter_writes == 1);
-	load(UHD_TABLE), assert(filter == HD_TABLE);	/* the same table again */
-	done(), assert(filter == UHD_TABLE);
+	hits = filter_hits, picture(NULL), assert(filter == HD_TABLE && filter_hits == hits + 1);
+	picture(NULL), assert(filter == HD_TABLE && filter_writes == 1 && filter_hits == hits + 1);
+	load(UHD_TABLE), assert(filter == HD_TABLE && filter_hits == hits + 2);	/* the same table again */
+	done(), picture(NULL), assert(filter == UHD_TABLE && gone());
 
 	/* Other bits that a table changes stay as the table has them. */
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
 	load(0x2b), assert(filter == 0x0b);
-	done(), assert(filter == 0x2b);
+	done(), picture(NULL), assert(filter == 0x2b && gone());
 
 	/* Switched off in the driver while a film runs: given back at the next picture. */
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
 	picture(NULL), assert(filter == 0x0b);
 	options = SKIP, picture(NULL), assert(filter == 0x2b);
-	load(UHD_TABLE), assert(filter == UHD_TABLE), done();
+	load(UHD_TABLE), assert(filter == UHD_TABLE && attached_n == 2);
+	options = FILTER, picture(NULL), assert(filter == HD_TABLE);	/* and on again */
+	options = SKIP, picture(NULL), done(), assert(filter == UHD_TABLE && gone());
 	options = FILTER;
-
-	/* No pictures at the end, the Cube may be asleep: the register is left alone, and the wait is short. */
-	assert(!ask(&player, NONE, FILTER, 3840, 2160));
-	picture(NULL), assert(filter == HD_TABLE);
-	pictures_run = false, naps = 0, done(), assert(filter == HD_TABLE && naps == 20);
-	pictures_run = true;
-	assert(!ask(&player, NONE, FILTER, 3840, 2160)), picture(NULL);
-	filter_writes = 0, done(), assert(filter == HD_TABLE && !filter_writes);	/* and nothing is owed from the last film */
 
 	/* Entries that only look like it, and a broken length. */
 	assert(!ask(&player, NONE, FILTER, 3840, 2160));
@@ -285,6 +391,173 @@ static void test_filter(void)
 	assert(odd.am_reg[0].val == 0x20 && odd.am_reg[1].val == 0x20 && odd.am_reg[2].val == 0x20);
 	odd.length = ~0u, before_table(NULL, &r);
 	done();
+}
+
+static void film(int flags) { assert(!ask(&player, flags & FILTER ? NONE : 2, flags, 3840, 2160)); }
+/* A film with the filter off has ended, and no picture has come since: the register is left alone, without waiting. */
+static void ended(void)
+{
+	options = SIT | SKIP | FILTER;
+	filter = UHD_TABLE;
+	film(FILTER), picture(NULL), assert(filter == HD_TABLE);
+	filter_writes = 0, done();
+	assert(filter == HD_TABLE && !filter_writes && filter_owed && attached_n == 2 && module_refs == 1);
+}
+
+static void test_filter_later(void)
+{
+	int i;
+
+	/* Another app's 4K video, much later, without a new table: its first picture gives the bit back. */
+	ended();
+	for (i = 0; i < 120; i++)
+		picture(NULL), assert(filter == UHD_TABLE && filter_writes == 1 && gone());
+
+	/* With a new table Fire OS's own value counts, whatever it is. */
+	ended(), load(HD_TABLE), assert(filter == HD_TABLE && gone());
+	ended(), load(UHD_TABLE), assert(filter == UHD_TABLE && gone());
+	ended(), load(0x0b), picture(NULL), assert(filter == 0x0b && gone());
+
+	/* The player comes back: it stays off, and the debt is the same one. */
+	ended(), film(FILTER), assert(attached_n == 2 && module_refs == 1);
+	picture(NULL), assert(filter == HD_TABLE && !filter_writes);
+	done(), picture(NULL), assert(filter == UHD_TABLE && filter_writes == 1 && gone());
+
+	/* A player that asks for something else gets its video with the filter, and keeps its own probes. */
+	ended(), film(SKIP), assert(attached_n == 4);
+	picture(NULL), assert(filter == UHD_TABLE && attached_n == 2 && !module_refs);
+	picture(NULL), done(), assert(gone());
+
+	/* The option is off by then. */
+	ended(), options = SIT | SKIP, film(SKIP | FILTER), picture(NULL);
+	assert(filter == UHD_TABLE), done(), assert(gone());
+
+	/* A request that is refused or fails in between changes nothing. */
+	ended(), starts = 0;
+	assert(ask(&player, NONE, FILTER, 3840, 2160) == -EAGAIN);
+	starts = 10, options = 0;
+	assert(ask(&player, NONE, FILTER, 3840, 2160) == -EOPNOTSUPP);
+	options = SIT | SKIP | FILTER, register_fails = 1;
+	assert(ask(&player, 2, SKIP | FILTER, 3840, 2160) == -ENOMEM && filter_owed && attached_n == 2 && module_refs == 1);
+	picture(NULL), assert(filter == UHD_TABLE && gone());
+	for (i = 1; i <= 2; i++) {	/* without an older debt nothing stays */
+		register_fails = i;
+		assert(ask(&player, 2, SKIP | FILTER, 3840, 2160) == -ENOMEM && !session && gone());
+	}
+	assert(!register_fails), film(FILTER), done(), assert(gone());
+
+	/* The next film starts before the probes are taken out: they stay for it. */
+	ended(), work_waits = true, picture(NULL), assert(filter == UHD_TABLE && attached_n == 2);
+	film(FILTER), work(), assert(attached_n == 2 && module_refs == 1);
+	picture(NULL), assert(filter == HD_TABLE), done(), picture(NULL), work(), assert(filter == UHD_TABLE && gone());
+
+	/* Unloaded with that work still waiting. */
+	film(FILTER), picture(NULL), load(HD_TABLE), picture(NULL);
+	queued->pending = true, done(), assert(gone());
+	stop(), assert(!queued->pending), assert(!start());
+	work_waits = false;
+}
+
+static void close_it(void) { ops.release(NULL, &player); }
+static void open_it(void) { film(FILTER); }
+static void open_other(void) { film(SKIP); }
+/* A session ends or starts on another CPU while a probe is at work, at each of the probe's steps. */
+static void test_filter_overlap(void)
+{
+	enum { PICTURE, SAME_TABLE, NEW_TABLE, CASES };
+	int at, table, seen[CASES] = { 0 };
+
+	options = SIT | SKIP | FILTER;
+	for (table = 0; table < CASES; table++) {
+		for (at = 1; at < 12; at++) {
+			/* It ends while the first picture or the table switches the filter off. */
+			filter = table == NEW_TABLE ? HD_TABLE : UHD_TABLE, film(FILTER);
+			other_cpu = close_it, other_at = at;
+			if (table)
+				load(UHD_TABLE);
+			else
+				picture(NULL);
+			seen[table] += steps >= at;
+			other_at = 0;
+			if (session)
+				done();
+			picture(NULL), assert(filter == UHD_TABLE && gone());
+
+			/* It starts while an earlier one's debt is paid. */
+			ended(), other_cpu = open_it, other_at = at;
+			if (table)
+				load(UHD_TABLE);
+			else
+				picture(NULL);
+			other_at = 0;
+			if (!session)
+				open_it();
+			picture(NULL), assert(filter == HD_TABLE && attached_n == 2);
+			done(), picture(NULL), assert(filter == UHD_TABLE && gone());
+
+			ended(), other_cpu = open_other, other_at = at;
+			picture(NULL), other_at = 0;
+			if (!session)
+				open_other();
+			picture(NULL), assert(filter == UHD_TABLE && attached_n == 2), done(), assert(gone());
+		}
+	}
+	for (table = 0; table < CASES; table++)
+		assert(seen[table] >= (table ? 5 : 4) && seen[table] < 11);	/* all steps were reached */
+}
+
+/* Anything in any order: after each picture the register is what Fire OS alone would have there, without the bit only
+ * while a player that asked for it plays. */
+static void test_filter_random(void)
+{
+	static const u32 tables[] = { UHD_TABLE, HD_TABLE, 0x2b, 0x0b };
+	u32 alone = UHD_TABLE, seed = 1;
+	int i, flags = 0, races = 0;
+#define PICK(n) (((seed = seed * 1103515245 + 12345) >> 16) % (n))
+
+	options = SIT | SKIP | FILTER;
+	filter = alone;
+	for (i = 0; i < 300000; i++) {
+		work_waits = PICK(2);
+		switch (PICK(8)) {
+		case 0:
+			if (session)
+				done();
+			break;
+		case 1:
+			if (!session) {
+				flags = PICK(2) ? FILTER : PICK(2) ? SKIP : SKIP | FILTER;
+				/* The filter alone, or together with probes that are removed first at the end. */
+				if (flags != FILTER || PICK(2))
+					assert(!ask(&player, 2, flags, 3840, 2160));
+				else
+					assert(ask(&player, NONE, flags, 3840, 2160) == (options & FILTER ? 0 : -EOPNOTSUPP));
+			}
+			break;
+		case 2:
+			options = SIT | SKIP | (PICK(3) ? FILTER : 0);
+			break;
+		case 3:
+			work();
+			break;
+		default:
+			if (session && !PICK(50))
+				other_cpu = close_it, other_at = 1 + PICK(8), races++;
+			if (PICK(3))
+				picture(NULL);
+			else
+				load(alone = tables[PICK(4)]);
+			if (!other_at)
+				assert(filter == (session && (flags & options & FILTER) && attached_n >= 2 && filter_armed ?
+						  alone & ~0x20 : alone));
+			other_at = 0;
+		}
+		assert(!filter_owed || (filter_armed && module_refs == 1 && !(filter & 0x20) && (alone & 0x20)));
+	}
+	if (session)
+		done();
+	work_waits = false, picture(NULL), assert(filter == alone && gone() && races > 1000);
+	options = FILTER;
 }
 
 int main(void)
@@ -388,7 +661,11 @@ int main(void)
 	}
 	done();
 	test_filter();
+	test_filter_later();
+	test_filter_overlap();
+	test_filter_random();
 	puts("PASS: the color noise filter is off for the player's 4K video only, and comes back after it");
+	puts("PASS: it also comes back if no picture follows at the end, or if the session ends in the middle of a step");
 	puts("PASS: the chroma helper takes 1080p only for progressive, uncompressed frames, and leaves 4K as it was");
 	return 0;
 }
