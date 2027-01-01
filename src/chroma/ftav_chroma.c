@@ -180,6 +180,7 @@ static int before_table(struct kprobe *kp, struct pt_regs *r)
 			filter_hits++;
 		}
 	}
+	filter_settled();
 	spin_unlock_irqrestore(&filter_lock, irq);
 	return 0;
 }

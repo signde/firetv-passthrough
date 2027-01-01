@@ -458,6 +458,27 @@ static void test_filter_later(void)
 	work_waits = false;
 }
 
+/* The player closes between the two probes in the last picture interrupt.
+ * Fire OS supplies the final value, so cleanup must not need another picture. */
+static void test_close_before_table(u32 value)
+{
+	struct am_regs_s table = { .length = 1, .am_reg = { { REG_TYPE_VCBUS, DB_FLT_CTRL, ~0u, value } } };
+	struct pt_regs r = { .regs = { 0 } };
+
+	options = FILTER;
+	filter = UHD_TABLE;
+	film(FILTER);
+	in_picture = true;
+	assert(probed(before_picture, &r) && filter_owed);
+	done();
+	r.regs[20] = (uintptr_t)&table;
+	assert(probed(before_table, &r));
+	filter = table.am_reg[0].val;
+	in_picture = false;
+	work();
+	assert(filter == value && gone());
+}
+
 static void close_it(void) { ops.release(NULL, &player); }
 static void open_it(void) { film(FILTER); }
 static void open_other(void) { film(SKIP); }
@@ -662,6 +683,8 @@ int main(void)
 	done();
 	test_filter();
 	test_filter_later();
+	test_close_before_table(UHD_TABLE);
+	test_close_before_table(HD_TABLE);
 	test_filter_overlap();
 	test_filter_random();
 	puts("PASS: the color noise filter is off for the player's 4K video only, and comes back after it");
