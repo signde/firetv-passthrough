@@ -55,15 +55,19 @@ class HdmiInputTests(unittest.TestCase):
         (self.base/'open').touch()
         for number in (1, 2): self.device(number, 'state: RUNNING')
 
-    def report(self, *devices):
-        """Linux says that these devices are closed. Returns once the watch has passed it on."""
+    def queue_closes(self, *devices):
         (self.base/'reported').unlink(missing_ok=True)
         (self.base/'closing').write_text(''.join(f'{n}\n' for n in devices)); (self.base/'closing').rename(self.base/'closes')
+
+    def report(self, *devices):
+        self.queue_closes(*devices)
         self.until(lambda: self.text('reported'), 'reported')
 
     def close_input(self, waits=1):
         """As in the kernel, the report comes first. The devices are free once the worker has waited so many times."""
-        (self.base/'open').unlink(); (self.base/'free').write_text(f'{waits}\n'); self.report(1, 2)
+        (self.base/'open').unlink(); (self.base/'free').write_text(f'{waits}\n')
+        # The worker can see the closed devices and stop the watch before it consumes this event.
+        self.queue_closes(1, 2)
 
     def start(self):
         worker = subprocess.Popen(['sh', '-c', """
@@ -179,6 +183,8 @@ sleep() {
         self.until(lambda: self.text('watches'), 'not tried again on wake')
         self.close_input()
         self.until(lambda: self.text('mode') == '6\n', 'closed')
+        self.until(lambda: not list(self.base.glob('firetv_hdmi_input*')), 'watch finished')
+        self.assertEqual(self.text('sets').splitlines(), ['set'] * 3)  # Boot, wake, input closed.
 
     def test_nothing_is_set_once_the_module_is_disabled(self):
         self.open_input()
