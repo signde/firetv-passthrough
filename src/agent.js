@@ -44,6 +44,10 @@ guardGazelleHiresPorts(hal, hooks, () => armed && !closing, event);
     guardGazelleUsbDirect(hooks, () => armed && !closing, event, !list.includes('<!-- line output -->'));
 }
 const activeIecStreams = installDolbyIecPosition(hal, hooks, event);
+// Every DTS unit becomes a 32 KiB burst. The HAL writes 128 KiB at a time, and
+// silence in a stereo track with a small core packs to about 400 bytes a unit:
+// 325 units in one write. Leave room for 1024, or 128 bytes a unit.
+const OUTPUT_CAPACITY=32*1024*1024;
 function aligned(input,n) {
   if(n<10)return false;
   const h=new Uint8Array(input.readByteArray(10));
@@ -94,7 +98,7 @@ const replacement=new NativeCallback((handle,input,n,outp,outn)=>{
         eligible=caps.split('\n').some(line=>line.startsWith('DTS-HD, 8 ch,') && /[\/,]192 kHz/.test(line));
       }
       if(!eligible) {s.stock=true;event('stock-fallback',{handle:handle.toString(),reason});return original(handle,input,n,outp,outn);}
-      s.state=Memory.alloc(stateSize);s.output=Memory.alloc(8*1024*1024);s.capacity=8*1024*1024;s.length=Memory.alloc(4);
+      s.state=Memory.alloc(stateSize);s.output=Memory.alloc(OUTPUT_CAPACITY);s.capacity=OUTPUT_CAPACITY;s.length=Memory.alloc(4);
       reset(s.state);s.pinned=true;
       if(!scriptPinned){Script.pin();scriptPinned=true;}
     }
