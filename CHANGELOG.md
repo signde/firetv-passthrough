@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (experimental)
+
+Thanks to [en6ads](https://github.com/en6ads) for the picture controls and HDMI input fixes.
+
+On Cube 3 **PS7718.5826N**, five new picture options default to off.
+
+- [Horizontal chroma position](docs/video/horizontal-chroma.md) corrects a half-pixel color shift on affected video.
+- [Full AV1 bit depth](docs/video/av1.md) preserves 10-bit gradients in 1080p AV1.
+- [Correct DVD colors](docs/video/dvd-color.md) converts SD colors for HD and 4K output.
+- [Player-controlled bypasses](docs/video/chroma.md) keep color aligned in progressive 1080p and preserve fine color detail in 4K. Wholphin FEL v1.1.2-fel.9 supports both.
+
+For USB DAC users, the audio service now stays active when HDMI input is open at startup. The optional [HDMI input at 48 kHz](docs/audio/hdmi-input.md) setting fixes distorted or missing sound on affected setups.
+
 ## 0.3.1 (experimental)
 
 Fixes the Cube 3 updater’s “Companion status changed” error. The app now checks

@@ -6,6 +6,9 @@ These options require Fire TV AV v0.2.11 or later on a Cube 3 with
 [FEL support](../start/firmware.md). Leave the FEL helper enabled even for HDR10
 and SDR. The chroma helper uses the same access permissions.
 
+The new 1080p and 4K color noise filter bypasses require Fire TV AV v0.4.0
+and a compatible player such as Wholphin FEL v1.1.2-fel.9 on PS7718.5826N.
+
 ## Compatible players
 
 Player support starts with [Wholphin FEL v1.1.2-fel.7](https://github.com/signde/Wholphin/releases),
@@ -34,6 +37,7 @@ later without another reboot. FEL support alone does not enable these correction
   differences in color to hide banding, and film grain with them. The filter is
   off only while a player that asks for it shows its video. Other apps keep it.
 
-The first two controls apply to unencrypted, progressive 4K 4:2:0 AVC and HEVC streams, the third to
-1080p. These three leave interlaced video alone. Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11)
+The first two controls apply to unencrypted, progressive 4K 4:2:0 video.
+Wholphin FEL v1.1.2-fel.9 supports AVC, HEVC and AV1 for these corrections.
+The 1080p bypass and both 4K chroma controls leave interlaced video alone. Thanks to [en6ads](https://github.com/signde/firetv-passthrough/issues/11)
 for the investigation and test patterns.

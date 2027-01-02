@@ -1,7 +1,7 @@
-Fixes the “Companion status changed” error in the Cube 3 updater.
+Cube 3 (PS7718.5826N) adds horizontal chroma correction, full 1080p AV1 bit depth, DVD color correction and two player-controlled picture filters. All default to off. Use Wholphin FEL v1.1.2-fel.9 for the new bypasses.
 
-If you are on v0.2.11 or v0.3.0 with the native PCM companion enabled, install both v0.3.1 ZIPs in Magisk before rebooting. You can use the app again for future updates.
+Also fixes HDMI input audio at startup with a USB DAC and adds an optional 48 kHz input setting.
 
-If the companion is disabled or absent, you can update here as usual.
+If you use v0.2.11 or v0.3.0 with the companion enabled, install both ZIPs in Magisk before rebooting.
 
 Experimental. Use at your own risk. If it breaks, you keep both pieces.
