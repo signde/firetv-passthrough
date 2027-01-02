@@ -5,7 +5,7 @@
 #include "native.c"
 
 int main(int argc, char **argv) {
-  assert(argc == 3);
+  assert(argc >= 3);
   const uint32_t capacity = strtoul(argv[2], 0, 10); /* the output buffer agent.js allocates */
   FILE *f = fopen(argv[1], "rb"); assert(f);
   uint8_t *input = malloc(RAW_CAP); assert(input);
@@ -96,6 +96,18 @@ int main(int argc, char **argv) {
   assert(n==write/small*32768 && s->used==write%small);
   for(uint32_t at=0;at<n;at+=32768)
     assert(bursts[at]==0x72 && bursts[at+1]==0xf8 && memcmp(bursts+at,bursts,32768)==0);
+  /* Whole tracks with silence, written the same way. */
+  for(int i=3;i<argc;i++) {
+    FILE *track=fopen(argv[i],"rb"); assert(track);
+    uint32_t units=0, size;
+    dtshd_reset(s);
+    while((size=fread(quiet,1,write,track))) {
+      assert(dtshd_process(s,quiet,size,bursts,capacity,&n,0)==0);
+      units+=n/32768;
+    }
+    fclose(track);
+    assert(units>1000 && s->used<2048); /* only the last unit waits for the next */
+  }
   free(bursts); free(quiet);
 
   /* A complete but oversized extension must reject without a buffer write. */

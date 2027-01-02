@@ -28,4 +28,5 @@ with tempfile.TemporaryDirectory(prefix='firetv-dts-test-') as tmp:
     binary = tmp/'native-tests'
     subprocess.run(['clang', '-g', '-O1', '-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer', str(tmp/'native_tests.c'), '-o', str(binary)], check=True)
-    subprocess.run([str(binary), str(fixture), str(int(mebibytes)*1024*1024)], check=True)
+    subprocess.run([str(binary), str(fixture), str(int(mebibytes)*1024*1024),
+                    *map(str, sorted((root/'tests/dts-hd').glob('*.dts')))], check=True)
