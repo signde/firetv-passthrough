@@ -5,7 +5,8 @@
 #include "native.c"
 
 int main(int argc, char **argv) {
-  assert(argc == 2);
+  assert(argc >= 3);
+  const uint32_t capacity = strtoul(argv[2], 0, 10); /* the output buffer agent.js allocates */
   FILE *f = fopen(argv[1], "rb"); assert(f);
   uint8_t *input = malloc(RAW_CAP); assert(input);
   size_t count = fread(input, 1, RAW_CAP, f); fclose(f);
@@ -79,6 +80,36 @@ int main(int argc, char **argv) {
   memcpy(input+core,input,4);
   assert(dtshd_process(s,input,core+4,out,32768,&n,0)==-6 && n==0);
 
+  /* One 128 KiB HAL write of the small units that encode silence in a stereo
+   * track: a 340-byte core and a 64-byte extension. All of them must fit.
+   */
+  const uint32_t write=131072, small=340+64;
+  uint8_t *quiet=calloc(1,write+small), *bursts=malloc(capacity); assert(quiet && bursts);
+  for(uint32_t at=0;at+small<=write+small;at+=small) {
+    uint8_t *p=quiet+at;
+    p[0]=0x7f; p[1]=0xfe; p[2]=0x80; p[3]=1; p[5]=15<<2;
+    p[6]=339>>4; p[7]=(339&15)<<4; p[8]=13<<2; p+=340;
+    p[0]=0x64; p[1]=0x58; p[2]=0x20; p[3]=0x25; p[7]=63>>3; p[8]=(63&7)<<5;
+  }
+  dtshd_reset(s);
+  assert(dtshd_process(s,quiet,write,bursts,capacity,&n,0)==0);
+  assert(n==write/small*32768 && s->used==write%small);
+  for(uint32_t at=0;at<n;at+=32768)
+    assert(bursts[at]==0x72 && bursts[at+1]==0xf8 && memcmp(bursts+at,bursts,32768)==0);
+  /* Whole tracks with silence, written the same way. */
+  for(int i=3;i<argc;i++) {
+    FILE *track=fopen(argv[i],"rb"); assert(track);
+    uint32_t units=0, size;
+    dtshd_reset(s);
+    while((size=fread(quiet,1,write,track))) {
+      assert(dtshd_process(s,quiet,size,bursts,capacity,&n,0)==0);
+      units+=n/32768;
+    }
+    fclose(track);
+    assert(units>1000 && s->used<2048); /* only the last unit waits for the next */
+  }
+  free(bursts); free(quiet);
+
   /* A complete but oversized extension must reject without a buffer write. */
   memset(input+core,0,33000);
   input[core]=0x64; input[core+1]=0x58; input[core+2]=0x20; input[core+3]=0x25;
@@ -92,6 +123,6 @@ int main(int argc, char **argv) {
   dtshd_clear(out,32768);
   for(uint32_t i=0;i<32768;i++) assert(out[i]==0);
   free(reference); free(out); free(s); free(input);
-  puts("Native C boundary, truncation, discontinuity, capacity, framing, error latch/reset and mute tests passed.");
+  puts("Native C boundary, truncation, discontinuity, capacity, full write, framing, error latch/reset and mute tests passed.");
   return 0;
 }

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Run the existing native boundary tests with ASan/UBSan and synthetic framing."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+mebibytes = re.search(r'OUTPUT_CAPACITY=(\d+)\*1024\*1024', (root/'src/agent.js').read_text()).group(1)
 with tempfile.TemporaryDirectory(prefix='firetv-dts-test-') as tmp:
     tmp = Path(tmp)
     shutil.copyfile(root/'src/native.c', tmp/'native.c')
@@ -26,4 +28,5 @@ with tempfile.TemporaryDirectory(prefix='firetv-dts-test-') as tmp:
     binary = tmp/'native-tests'
     subprocess.run(['clang', '-g', '-O1', '-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer', str(tmp/'native_tests.c'), '-o', str(binary)], check=True)
-    subprocess.run([str(binary), str(fixture)], check=True)
+    subprocess.run([str(binary), str(fixture), str(int(mebibytes)*1024*1024),
+                    *map(str, sorted((root/'tests/dts-hd').glob('*.dts')))], check=True)
